@@ -104,49 +104,20 @@
             <p class="settings-desc">{{ t('settings.ai.desc') }}</p>
           </div>
           <section class="card quick-card">
-            <div class="quick-card-head">
-              <div class="setup-title">{{ t('settings.ai.quickTitle') }}</div>
-              <span class="tag tag-accent">{{ t('settings.ai.recommended') }}</span>
-            </div>
-            <p class="setup-desc">
-              {{ t('settings.ai.quickDesc') }}
-              <a class="huobao-site-link" :href="huobaoSiteUrl" target="_blank" rel="noopener noreferrer">
-                {{ t('settings.ai.getKey') }}
-                <ExternalLink :size="12" :stroke-width="1.8" />
-              </a>
-            </p>
-            <div class="huobao-quick-row">
-              <input v-model="huobaoApiKey" class="input" type="password" placeholder="Huobao API Key" />
-              <div class="lang-picker">
-                <button
-                  type="button"
-                  :class="['lang-option', { on: huobaoRegion === 'cn' }]"
-                  @click="huobaoRegion = 'cn'"
-                >{{ t('settings.ai.regionCn') }}</button>
-                <button
-                  type="button"
-                  :class="['lang-option', { on: huobaoRegion === 'com' }]"
-                  @click="huobaoRegion = 'com'"
-                >{{ t('settings.ai.regionCom') }}</button>
-              </div>
-              <button class="btn btn-primary" :disabled="huobaoSaving" @click="applyHuobaoQuickConfig">
-                <Loader2 v-if="huobaoSaving" :size="13" class="animate-spin" />
-                <Sparkles v-else :size="13" />
-                {{ t('settings.ai.applyQuick') }}
-              </button>
+            <div class="quick-card-head"><div class="setup-title">自定义 API 接入</div></div>
+            <p class="setup-desc">选择服务类型，填写服务商协议、API 地址、密钥和模型名称。保存后可快速选择已保存的模型。</p>
+            <div class="template-row">
+              <button v-for="st in serviceTypes" :key="st.type" class="btn btn-primary" @click="startAddCfg(st.type)"><Plus :size="13" /> 添加{{ st.label }} API</button>
             </div>
             <div class="huobao-quick-models">
-              <div v-for="q in huobaoQuickConfigs" :key="q.name" class="hqm-row">
-                <span class="hqm-label">{{ serviceMeta[q.service_type].label }}</span>
-                <span class="hqm-provider">
-                  <img v-if="providerIconUrl(q.provider)" :src="providerIconUrl(q.provider)" class="hqm-provider-icon" alt="" />
-                  {{ q.provider }}
-                </span>
-                <span class="hqm-models mono">
-                  <span v-for="(m, i) in q.model" :key="m" :class="['hqm-model', { 'is-default': i === 0 }]">
-                    {{ m }}<em v-if="i === 0">{{ t('common.default') }}</em>
-                  </span>
-                </span>
+              <div class="setup-title">已保存的 API 配置</div>
+              <p v-if="!cfgs.length" class="config-empty">暂无已保存的配置。添加后可在此快速选择默认模型。</p>
+              <div v-for="c in cfgs" :key="c.id" class="hqm-row">
+                <span class="hqm-label">{{ serviceMeta[c.service_type]?.label }}</span>
+                <span class="hqm-provider">{{ c.name || c.provider }}</span>
+                <span v-if="!c.is_active" class="tag">{{ t('settings.common.disabled') }}</span>
+                <button v-for="m in c.model" :key="m" type="button" :class="['cfg-model-chip', { 'is-default': isDefaultModel(c.service_type, c, m) }]" @click="setDefaultModel(c.service_type, c, m)">{{ m }} <span v-if="isDefaultModel(c.service_type, c, m)">· 默认</span></button>
+                <button class="btn btn-ghost btn-sm" @click="startEditCfg(c)">编辑</button>
               </div>
             </div>
           </section>
@@ -204,7 +175,7 @@
                 </div>
                 <button v-if="st.type === 'text'" class="btn btn-ghost btn-sm" @click="testExistingCfg(c)">{{ t('settings.ai.test') }}</button>
                 <label class="config-switch">
-                  <input type="checkbox" class="sr-only" :checked="c.is_active" @change="toggleCfg(c)">
+                  <input type="checkbox" class="sr-only" :checked="c.is_active" :disabled="cfgToggling.includes(c.id)" @change="toggleCfg(c)">
                   <span class="switch" :class="{ on: c.is_active }"></span>
                 </label>
                 <button class="btn btn-ghost btn-icon btn-sm" @click="startEditCfg(c)"><Pencil :size="13" /></button>
@@ -374,7 +345,7 @@
         </div>
 
         <!-- ===== Agent 配置（左侧 tab 切换，Prompt 与 Skills 整合在同一 Agent 下） ===== -->
-        <div v-else-if="tab === 'agents'" class="skills-layout">
+        <CreativeProfiles v-else-if="tab === 'agents'"><div class="skills-layout">
           <!-- Agent 左侧 tab 列表 -->
           <aside class="skills-agent-list">
             <div class="skills-agent-title">{{ t('settings.skills.agentList') }}</div>
@@ -504,7 +475,7 @@
               </div>
             </template>
           </div>
-        </div>
+        </div></CreativeProfiles>
       </div>
     </div>
 
@@ -535,7 +506,8 @@
             <input v-model="cfgForm.name" class="input" :placeholder="t('settings.cfg.namePlaceholder')" />
           </label>
           <label class="field"><span class="field-label">{{ t('settings.cfg.provider') }}</span>
-            <BaseSelect v-model="cfgForm.provider" :options="providerSelectOptions" :placeholder="t('settings.cfg.providerPlaceholder')" searchable />
+            <BaseSelect :model-value="cfgForm.provider" :options="providerSelectOptions" :placeholder="t('settings.cfg.providerPlaceholder')" searchable @update:model-value="onProviderSelected" />
+            <span class="field-hint">选择服务商会填入该类型的默认地址和模型；切换前请确认密钥所属服务商。</span>
           </label>
           <label class="field">
             <span class="field-label">{{ t('settings.cfg.priority') }}</span>
@@ -775,7 +747,7 @@ const serviceTypes = computed(() => [
   { type: 'video', label: t('common.serviceType.video') },
 ])
 const providers = ['gemini', 'openai', 'volcengine', 'minimax', 'aliyun']
-const providerSelectOptions = computed(() => providers.map(p => ({ label: p, value: p })))
+const providerSelectOptions = computed(() => (cfgForm.service_type === 'video' ? ['volcengine', 'minimax', 'aliyun'] : cfgForm.service_type === 'text' ? ['gemini', 'openai', 'volcengine'] : ['gemini', 'openai', 'volcengine']).map(p => ({ label: p, value: p })))
 const serviceMeta = computed(() => ({
   text: { label: t('common.serviceType.text'), desc: t('settings.ai.meta.text') },
   image: { label: t('common.serviceType.image'), desc: t('settings.ai.meta.image') },
@@ -784,7 +756,9 @@ const serviceMeta = computed(() => ({
 const providerPresets = {
   text: {
     gemini: { label: 'Gemini 官方', baseUrl: 'https://generativelanguage.googleapis.com', models: ['gemini-3.8-flash', 'gemini-3.1-pro-preview', 'gemini-3-flash-preview'] },
-    openai: { label: 'OpenAI 官方', baseUrl: 'https://api.openai.com', models: ['deepseek-v4-pro', 'gpt-5.6-terra'] },
+    openai: { label: 'OpenAI 官方', baseUrl: 'https://api.openai.com', models: ['gpt-4.1'] },
+    minimax_text: { label: 'MiniMax 文本（OpenAI 兼容）', protocol: 'openai', baseUrl: 'https://api.minimaxi.com/v1', models: ['MiniMax-M3.1-Flash'] },
+    volcengine: { label: '火山引擎文本', baseUrl: 'https://ark.cn-beijing.volces.com', models: [] },
   },
   image: {
     gemini: { label: 'Gemini 官方', baseUrl: 'https://generativelanguage.googleapis.com', models: ['gemini-3-pro-image', 'gemini-3.1-flash-image'] },
@@ -819,11 +793,18 @@ function presetsByType(type) {
 function applyProviderPreset(type, provider) {
   const preset = providerPresets[type]?.[provider]
   if (!preset) return
-  cfgForm.provider = provider
+  cfgForm.provider = preset.protocol || provider
   cfgForm.base_url = preset.baseUrl
   cfgForm.models = [...preset.models]
   // 配置名持久化进 DB：用 provider 英文 + 服务类型英文标识拼，不随界面语言漂移
   cfgForm.name = `${preset.label}-${type}`
+}
+
+function onProviderSelected(provider) {
+  const preset = providerPresets[cfgForm.service_type]?.[provider]
+  if (preset) applyProviderPreset(cfgForm.service_type, provider)
+  else { cfgForm.provider = provider; cfgForm.base_url = ''; cfgForm.models = [] }
+  cfgTestResult.value = null
 }
 
 async function loadCfgs() { try { cfgs.value = await aiConfigAPI.list() } catch (e) { toastError(e) } }
@@ -860,7 +841,20 @@ async function setDefaultModel(type, c, m) {
     defaultSaving.value = false
   }
 }
-async function toggleCfg(c) { await aiConfigAPI.update(c.id, { is_active: !c.is_active }); loadCfgs() }
+const cfgToggling = ref([])
+async function toggleCfg(c) {
+  if (cfgToggling.value.includes(c.id)) return
+  cfgToggling.value = [...cfgToggling.value, c.id]
+  try {
+    await aiConfigAPI.update(c.id, { is_active: !c.is_active })
+    await loadCfgs()
+  } catch (error) {
+    toastError(error)
+    await loadCfgs()
+  } finally {
+    cfgToggling.value = cfgToggling.value.filter(id => id !== c.id)
+  }
+}
 async function delCfg(id) { await aiConfigAPI.del(id); toast.success(t('index.deleted')); loadCfgs() }
 async function applyHuobaoQuickConfig() {
   const apiKey = huobaoApiKey.value.trim()
@@ -883,6 +877,7 @@ async function applyHuobaoQuickConfig() {
   }
 }
 function startAddCfg(t) {
+  modelInput.value = ''
   cfgEditId.value = null
   cfgTestResult.value = null
   Object.assign(cfgForm, { name: '', provider: '', api_key: '', base_url: '', models: [], service_type: t, priority: 0, temperature: '' })
@@ -891,6 +886,7 @@ function startAddCfg(t) {
   cfgDialog.value = true
 }
 function startEditCfg(c) {
+  modelInput.value = ''
   cfgEditId.value = c.id
   cfgTestResult.value = null
   Object.assign(cfgForm, {
@@ -938,7 +934,8 @@ async function testExistingCfg(c) {
 }
 async function saveCfg() {
   if (!cfgForm.provider) { toast.warning(t('settings.cfg.providerRequired')); return }
-  const models = [...cfgForm.models]
+  const pendingModels = modelInput.value.split(/[,，\n]/).map(s => s.trim()).filter(Boolean)
+  const models = [...new Set([...cfgForm.models, ...pendingModels])]
   const temperature = cfgForm.temperature === '' || cfgForm.temperature === null ? null : Number(cfgForm.temperature)
   if (temperature !== null && (!Number.isFinite(temperature) || temperature < 0 || temperature > 2)) {
     toast.warning(t('settings.cfg.tempInvalid')); return

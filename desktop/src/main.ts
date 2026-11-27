@@ -43,6 +43,8 @@ let backendReady = false
 let fatalReported = false
 let backendStartupTail = ''
 
+app.setName('房语漫剧')
+
 // userData 显式按模式区分：打包版 / dev 版互不干扰（数据库、上传文件、单实例锁均隔离），
 // 不依赖 package.json 命名（打包后与 dev 同名会导致单实例锁误杀）
 const userDataDir = path.join(
@@ -53,7 +55,7 @@ try {
   fs.mkdirSync(userDataDir, { recursive: true })
   app.setPath('userData', userDataDir)
 } catch (error) {
-  dialog.showErrorBox('火宝短剧启动失败', `无法准备用户目录：${userDataDir}\n${(error as Error).message}`)
+  dialog.showErrorBox('房语漫剧启动失败', `无法准备用户目录：${userDataDir}\n${(error as Error).message}`)
   app.exit(1)
 }
 
@@ -66,7 +68,7 @@ function failStartup(error: unknown) {
   const message = redactStartupLog(error instanceof Error ? error.message : error)
   startupLog.write(`fatal: ${error instanceof Error ? error.stack : error}`)
   showMainWindow()
-  dialog.showErrorBox('火宝短剧启动失败', `${message}\n\n启动日志：${startupLog.file}\n请将此日志发给技术支持，无需删除项目数据。`)
+  dialog.showErrorBox('房语漫剧启动失败', `${message}\n\n启动日志：${startupLog.file}\n请将此日志发给技术支持，无需删除项目数据。`)
   app.quit()
 }
 process.on('uncaughtException', failStartup)
@@ -254,7 +256,7 @@ function createWindow(appDistDir = __dirname) {
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
-    title: '火宝短剧',
+    title: '房语漫剧',
     show: true,
     backgroundColor: '#f6f7fb',
     webPreferences: {

@@ -44,6 +44,43 @@ app.post('/:id/voice', bodyLimit({ maxSize: AUDIO_MAX_BYTES + 64 * 1024,
   }
 })
 
+// 将服务商生成的短语音保存为角色参考样本；密钥仅用于本次请求。
+app.post('/:id/voice/synthesize', async c => {
+  const id = Number(c.req.param('id'))
+  const condition = and(eq(schema.characters.id, id), isNull(schema.characters.deletedAt))
+  if (!Number.isSafeInteger(id) || id <= 0 || !db.select({ id: schema.characters.id }).from(schema.characters).where(condition).get()) return notFound(c, '角色不存在')
+  const body = await c.req.json()
+  const provider = String(body.provider || '')
+  const voice = String(body.voice_id || '').trim()
+  const key = String(body.api_key || '').trim()
+  const text = String(body.text || '').trim()
+  if (!['minimax', 'volcengine'].includes(provider) || !voice || voice.length > 200 || !key || !text || text.length > 80) return badRequest(c, '请填写服务商、密钥、音色 ID 和不超过 80 字的试听文本')
+  try {
+    let audio: Buffer
+    if (provider === 'minimax') {
+      const response = await fetch('https://api.minimaxi.com/v1/t2a_v2', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body: JSON.stringify({ model: String(body.model || 'speech-2.6-hd'), text, stream: false, voice_setting: { voice_id: voice, speed: 1, vol: 1, pitch: 0 }, audio_setting: { format: 'mp3', sample_rate: 24000 }, output_format: 'hex' }), signal: AbortSignal.timeout(60000) })
+      const result: any = await response.json()
+      if (!response.ok || result.base_resp?.status_code || !result.data?.audio) throw new Error(`MiniMax 合成失败：${result.base_resp?.status_msg || response.status}`)
+      if (!/^[0-9a-f]+$/i.test(result.data.audio) || result.data.audio.length % 2) throw new Error('音频响应格式无效')
+      audio = Buffer.from(result.data.audio, 'hex')
+    } else {
+      const response = await fetch(`https://voice.cn-beijing.volces.com/api/v3/text-to-speech/${encodeURIComponent(voice)}/streaming`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Api-Key': key }, body: JSON.stringify({ text, model_id: String(body.model || 'doubao-seed-tts-3.0'), output_format: { format: 'mp3', sample_rate: 24000 } }), signal: AbortSignal.timeout(60000) })
+      if (!response.ok) throw new Error(`火山引擎合成失败（HTTP ${response.status}），请检查密钥与音色权限`)
+      const events = (await response.text()).split('\n').filter(Boolean).map(line => JSON.parse(line))
+      const failure = events.find((e: any) => e.event === 'error')
+      if (failure) throw new Error('火山引擎合成失败，请检查音色 ID 和账号权限')
+      audio = Buffer.concat(events.filter((e: any) => e.event === 'audio' && e.audio).map((e: any) => Buffer.from(e.audio, 'base64')))
+    }
+    if (!audio.length || audio.length > AUDIO_MAX_BYTES) throw new Error('生成音频为空或过大')
+    const saved = await saveAudioUpload(new File([new Uint8Array(audio)], `${provider}-${voice.replace(/[^a-zA-Z0-9_-]/g, '_')}.mp3`, { type: 'audio/mpeg' }))
+    const updated = db.update(schema.characters).set({ voiceAudioUrl: saved.path, voiceAudioName: saved.name, updatedAt: now() }).where(condition).returning({ id: schema.characters.id }).get()
+    if (!updated) { await fs.unlink(getAbsolutePath(saved.path)).catch(() => {}); return notFound(c, '角色不存在') }
+    return success(c, { voice_audio_url: saved.path, voice_audio_name: saved.name })
+  } catch (error: any) {
+    return badRequest(c, error?.message || '语音合成失败')
+  }
+})
+
 // 只移除角色绑定，不删除可能仍被引用的媒体文件。
 app.delete('/:id/voice', async c => {
   const id = Number(c.req.param('id'))

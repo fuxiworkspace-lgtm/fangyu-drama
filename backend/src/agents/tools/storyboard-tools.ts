@@ -278,8 +278,14 @@ const saveStoryboards = createTool({
       count: storyboards.length,
       shotNumbers: storyboards.map(sb => sb.shot_number).join(','),
     })
-    // Check all voice references before replace_existing can remove the previous storyboards.
+    // Reject placeholder calls and invalid bindings before modifying existing storyboards.
+    if (!storyboards.length) throw new Error('没有可保存的分镜，请根据剧本生成具体画面描述')
     for (const sb of storyboards) {
+      const description = (sb.description || '').trim()
+      if (description.length < 12 || /^(测试|test|示例|placeholder)[\s\w\-]*$/i.test(description)) {
+        throw new Error('分镜画面描述不完整或为测试内容，请根据剧本重新生成，勿使用占位文字')
+      }
+      await validateStoryboardBindings(episodeId, dramaId, sb.scene_id, sb.character_ids, sb.prop_ids)
       await validateVideoPromptVoices(sb.video_prompt, dramaId, sb.character_ids)
     }
     if (replace_existing === true) {

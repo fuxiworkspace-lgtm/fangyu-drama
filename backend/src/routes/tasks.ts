@@ -1,3 +1,4 @@
+import { isOpenAiFitUrl } from '../services/openai-fit-images.js'
 import { Hono } from 'hono'
 import { and, desc, eq } from 'drizzle-orm'
 import { db, schema } from '../db/index.js'
@@ -74,7 +75,7 @@ function normalizeVideoRequest(body: any) {
   }
 }
 
-function validateVideoRequest(body: any, provider?: string): string | null {
+function validateVideoRequest(body: any, provider?: string, baseUrl?: string): string | null {
   for (const key of ['reference_image_urls', 'reference_video_urls', 'reference_audio_urls']) {
     if (body[key] !== undefined && !Array.isArray(body[key])) return `${key} 必须为数组`
     if (Array.isArray(body[key]) && body[key].some((url: any) => typeof url !== 'string' || !url.trim())) {
@@ -112,7 +113,7 @@ function validateVideoRequest(body: any, provider?: string): string | null {
     }
     const total = imgs + vids + auds + Number(first) + Number(last) + Number(file) + Number(link)
     if (total > 20) return 'Wan 3.0 input.media 最多 20 项'
-  } else {
+  } else if (!baseUrl || !isOpenAiFitUrl(baseUrl)) {
     if (imgs > 9 || vids > 3 || auds > 3) return '参考素材超限：图片≤9、视频≤3、音频≤3'
     if (auds > 0 && imgs + vids === 0) return '参考音频需要至少 1 个参考图片或视频'
   }
@@ -165,13 +166,13 @@ app.post('/', async (c) => {
       const effectiveConfig = configId
         ? (await getConfigById(configId)) ?? await getActiveConfig('video')
         : await getActiveConfig('video')
-      const validationError = validateVideoRequest(videoBody, effectiveConfig?.provider)
+      const validationError = validateVideoRequest(videoBody, effectiveConfig?.provider, effectiveConfig?.baseUrl)
       if (validationError) return badRequest(c, validationError)
       const voices = await resolveStoryboardVoiceReferences(String(videoBody.prompt || ''), Number(body.storyboard_id) || undefined, videoBody.reference_audio_urls)
       videoBody.prompt = voices.prompt
       videoBody.reference_audio_urls = voices.audioUrls
       if (voices.hasVoiceReferences && videoBody.generate_audio === false) return badRequest(c, '引用角色音色时需要开启视频声音')
-      const referenceError = validateVideoRequest(videoBody, effectiveConfig?.provider)
+      const referenceError = validateVideoRequest(videoBody, effectiveConfig?.provider, effectiveConfig?.baseUrl)
       if (referenceError) return badRequest(c, referenceError)
     }
 

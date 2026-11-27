@@ -377,6 +377,8 @@ const UPGRADE_SQL = 'UPDATE style_presets SET "name" = ?, "prompt" = ?, "descrip
 const REMOVE_SQL = 'DELETE FROM style_presets WHERE "value" = ? AND "prompt" = ?'
 
 export function initSqliteSchema(sqlite: Database.Database) {
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS creative_profiles (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, modules TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`)
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS drama_creative_profiles (drama_id INTEGER PRIMARY KEY, profile_id INTEGER NOT NULL)`)
   for (const statement of sqliteSchemaStatements) {
     sqlite.exec(statement)
   }

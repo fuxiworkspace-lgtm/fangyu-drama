@@ -25,6 +25,7 @@
           </span>
         </div>
       </div>
+      <CreativeProfileSelect :drama-id="dramaId" />
       <button class="btn btn-primary head-action" @click="openAddEpisode">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
           <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
@@ -585,11 +586,14 @@ const deletingEpisode = ref(false)
 const resolutionOptions = computed(() => ([
   { label: t('detail.ep.res720'), value: '720p' },
   { label: t('detail.ep.res480'), value: '480p' },
+  { label: '768P', value: '768p' },
+  { label: '1080P', value: '1080p' },
+  { label: '2K', value: '2k' },
 ]))
 const newEpisodeResolution = ref('720p')
 const epResMenuId = ref(null)
 
-function epResolution(ep) { return ep.resolution === '480p' ? '480p' : '720p' }
+function epResolution(ep) { return ['480p', '720p', '768p', '1080p', '2k'].includes(ep.resolution) ? ep.resolution : '720p' }
 
 async function setEpisodeResolution(ep, resolution) {
   epResMenuId.value = null

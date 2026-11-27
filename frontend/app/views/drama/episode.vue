@@ -20,6 +20,7 @@
       </div>
 
       <div class="studio-topbar-side">
+        <CreativeProfileSelect :drama-id="dramaId" />
         <div class="studio-model-picks">
           <ModelSelect
             v-if="textModelOptions.length"
@@ -492,7 +493,7 @@
                 <button class="btn btn-sm" :disabled="rn" @click="doBreakdown">
                   <Loader2 v-if="rt === 'storyboard_breaker'" :size="11" class="animate-spin" />
                   <svg v-else width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-                  {{ sbs.length ? t('episode.sb.rebreak') : t('episode.sb.startBreak') }}
+                  {{ rt === 'storyboard_breaker' ? t('episode.sb.breaking') : (sbs.length ? t('episode.sb.rebreak') : t('episode.sb.startBreak')) }}
                 </button>
                 <button class="btn btn-sm" :disabled="videoPromptBatch.running || !sbs.length" @click="batchVideoPrompts">
                   <Loader2 v-if="videoPromptBatch.running" :size="11" class="animate-spin" />
@@ -512,6 +513,7 @@
                 </button>
               </div>
             </div>
+            <div v-if="isOpenAiFitH3" class="locked-config-banner">服务商资料提示：minimax H3 参考图最多 9 张、输出 480P，可能产生费用；具体规则以服务商返回结果为准。</div>
             <div v-if="!sbs.length" class="step-empty video-task-empty-state">
               <div class="empty-visual">
                 <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><rect x="2" y="2" width="20" height="20" rx="2.5"/><line x1="7" y1="8" x2="7" y2="16"/><line x1="10" y1="8" x2="10" y2="16"/><line x1="13" y1="8" x2="13" y2="16"/></svg>
@@ -522,8 +524,9 @@
               <button class="btn btn-primary" :disabled="rn" @click="doBreakdown">
                 <Loader2 v-if="rt === 'storyboard_breaker'" :size="13" class="animate-spin" />
                 <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-                {{ t('episode.sb.startBreak') }}
+                {{ rt === 'storyboard_breaker' ? t('episode.sb.breaking') : t('episode.sb.startBreak') }}
               </button>
+              <p v-if="rt === 'storyboard_breaker'" class="empty-desc">正在按剧本生成分镜与提示词，可能需要几分钟，请勿重复操作。</p>
             </div>
             <div v-else class="video-task-workbench has-player" :style="{ '--vleft': videoLeftW + 'px', '--vright': videoRightW + 'px' }">
               <section class="video-task-list">
@@ -1442,6 +1445,7 @@
         @confirm="confirmDeleteAsset"
         @cancel="assetDelete.open = false"
       />
+      <ConfirmDialog :open="rewriteConfirmOpen" title="重新改写剧本" message="重新改写会覆盖当前剧本内容，确定继续吗？" confirm-text="继续改写" @cancel="rewriteConfirmOpen = false" @confirm="confirmRewrite" />
     </main>
     </div>
   </div>
@@ -1488,6 +1492,7 @@ const { running: rn, runningType: rt, run: runAgent } = useAgent()
 const localRaw = ref(''), localScript = ref('')
 const rawContent = computed(() => episode.value?.content || '')
 const scriptContent = computed(() => episode.value?.script_content || episode.value?.scriptContent || '')
+const rewriteConfirmOpen = ref(false)
 const epId = computed(() => episode.value?.id || 0)
 const rawLen = computed(() => localRaw.value.replace(/\s/g, '').length || 0)
 const scriptLen = computed(() => localScript.value.replace(/\s/g, '').length || 0)
@@ -2119,17 +2124,19 @@ const lockedVideoConfigId = computed(() => episode.value?.video_config_id || epi
 const RESOLUTION_TIERS = {
   volcengine: ['480p', '720p'],
   minimax: ['720p', '1080p'],
+  openaifit: ['480p', '720p', '768p', '1080p', '2k'],
   aliyun: ['480p', '720p', '1080p'],
 }
 const RESOLUTION_DISPLAY = {
   volcengine: { '480p': '480p', '720p': '720p', '1080p': '720p' },
   minimax: { '480p': '768P', '720p': '768P', '1080p': '2K' },
+  openaifit: { '480p': '480P', '720p': '720P', '768p': '768P', '1080p': '1080P', '2k': '2K' },
   aliyun: { '480p': '480P', '720p': '720P', '1080p': '1080P' },
 }
-const resolutionProvider = computed(() => RESOLUTION_TIERS[selectedVideoConfig.value?.provider] ? selectedVideoConfig.value.provider : 'volcengine')
+const resolutionProvider = computed(() => isOpenAiFit.value ? 'openaifit' : (RESOLUTION_TIERS[selectedVideoConfig.value?.provider] ? selectedVideoConfig.value.provider : 'volcengine'))
 const resolutionOptions = computed(() => RESOLUTION_TIERS[resolutionProvider.value].map(key => ({
   key,
-  model: `${RESOLUTION_DISPLAY[resolutionProvider.value][key]} · ${t(`episode.resolution.${key === '480p' ? 'smooth' : key === '720p' ? 'hd' : 'uhd'}`)}`,
+  model: `${RESOLUTION_DISPLAY[resolutionProvider.value][key]} · ${t(`episode.resolution.${key === '480p' ? 'smooth' : (key === '720p' || key === '768p') ? 'hd' : 'uhd'}`)}`,
 })))
 const episodeResolution = computed({
   get: () => {
@@ -2201,11 +2208,15 @@ const selectedVideoConfig = computed(() => {
     .filter(config => config.is_active)
     .sort((a, b) => (b.priority || 0) - (a.priority || 0))[0]
 })
+const isOpenAiFit = computed(() => {
+  try { return selectedVideoConfig.value?.provider === 'minimax' && new URL(selectedVideoConfig.value?.base_url || selectedVideoConfig.value?.baseUrl || '').hostname.toLowerCase() === 'openai.fit' } catch { return false }
+})
+const isOpenAiFitH3 = computed(() => isOpenAiFit.value && /^minimax[ -]h3$/i.test(bareModelName(videoModel.value) || configModels(selectedVideoConfig.value)[0] || ''))
 const isWan3Video = computed(() => selectedVideoConfig.value?.provider === 'aliyun'
   || bareModelName(videoModel.value).startsWith('wan3.0-video'))
 
 // 参考图上限（Wan 3.0 官方 10 张，其他模型 9 张），绑定素材收集与 @名字 映射统一读取
-const refImageLimit = computed(() => isWan3Video.value ? 10 : 9)
+const refImageLimit = computed(() => isOpenAiFit.value ? Infinity : (isWan3Video.value ? 10 : 9))
 
 // 本次生成的生效配置（模型/分辨率/时长），用于右侧小结与批量确认弹窗
 const effectiveVideoModelLabel = computed(() => {
@@ -2730,11 +2741,12 @@ async function refresh() {
   await Promise.all([loadGenTasks(), loadExportMerges()])
 }
 
-function saveRaw() { episodeAPI.update(epId.value, { content: localRaw.value }); episode.value.content = localRaw.value }
+async function saveRaw() { await episodeAPI.update(epId.value, { content: localRaw.value }); episode.value.content = localRaw.value }
 function saveScr() { episodeAPI.update(epId.value, { script_content: localScript.value }); episode.value.script_content = localScript.value }
 // 发给 Agent 的 message 是功能性提示词而非 UI 文案：产出语言由后端全局「内容语言」指令控制，
 // 这里保持中文不随界面语言变化
-function doRewrite() { saveRaw(); runAgent('script_rewriter', '请读取剧本并改写为格式化剧本，然后保存', dramaId, epId.value, refresh, chatModelOverride(), chatConfigId()) }
+function doRewrite() { if (scriptContent.value) { rewriteConfirmOpen.value = true; return }; confirmRewrite() }
+async function confirmRewrite() { rewriteConfirmOpen.value = false; try { await saveRaw(); runAgent('script_rewriter', '请读取剧本并改写为格式化剧本，然后保存', dramaId, epId.value, refresh, chatModelOverride(), chatConfigId()) } catch (e) { toastError(e) } }
 function skipRewrite() {
   const raw = (localRaw.value || rawContent.value || '').trim()
   if (!raw) {

@@ -1,6 +1,6 @@
 {
   "app": {
-    "title": "火宝短剧",
+    "title": "房语漫剧",
     "updateAvailable": "发现新版本 v{version}，可在「设置 → 关于更新」中升级"
   },
   "characterVoice": {
@@ -379,10 +379,10 @@
       "reset": "恢复默认",
       "promptReset": "已恢复默认提示词（prompt 文件已删除）",
       "saved": "{agent} 配置已保存",
-      "scriptRewriter": "剧本改写",
+      "scriptRewriter": "编剧剧本创作",
       "extractor": "角色场景提取",
-      "storyboardBreaker": "分镜拆解",
-      "promptGenerator": "提示词",
+      "storyboardBreaker": "导演分镜拆解",
+      "promptGenerator": "画面提示词",
       "langFallback": "跟随中文",
       "followContentLang": "编辑语言跟随：{lang}（在「通用 → AI 内容语言」切换）"
     },
@@ -924,7 +924,7 @@
     "helpTitle": "使用引导",
     "index": {
       "welcome": {
-        "title": "👋 欢迎使用火宝短剧",
+        "title": "👋 欢迎使用房语漫剧",
         "desc": "小说 → 剧本 → 资产 → 分镜 → 视频 → 成片，一站式 AI 短剧制作。先配置 AI 服务，再创建第一个项目。"
       },
       "create": {
@@ -933,13 +933,13 @@
       },
       "settings": {
         "title": "第 1 步 · 配置 AI 服务",
-        "desc": "所有 AI 功能都要先配置。点这里进「设置」页，粘贴 Huobao API Key 一键完成文本/图片/视频三条配置。"
+        "desc": "所有 AI 功能都要先配置。点这里进入「设置」，按需添加文本、图片和视频服务。"
       }
     },
     "settings": {
       "quick": {
         "title": "最快上手：快捷配置",
-        "desc": "粘贴 Huobao API Key，一键写入文本、图片、视频三条推荐配置，支持连通性测试。"
+        "desc": "选择服务类型，填写服务商、接口地址、模型和密钥，保存后可进行连接测试。"
       },
       "nav": {
         "title": "全部配置都在这",

@@ -20,8 +20,7 @@ import { spawn, execFile } from 'child_process'
 const FEED_URLS = process.env.HUOBAO_UPDATE_FEED
   ? [process.env.HUOBAO_UPDATE_FEED]
   : [
-    'https://installer.firemux.site/huobao-drama/latest.json',
-    'https://github.com/chatfire-AI/huobao-drama/releases/latest/download/latest.json',
+    'https://github.com/fuxiworkspace-lgtm/fangyu-drama/releases/latest/download/latest.json',
   ]
 
 export interface UpdateState {

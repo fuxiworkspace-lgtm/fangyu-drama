@@ -19,6 +19,7 @@ import { loadAgentPromptFile, loadBasePromptFile } from './prompts.js'
 import { buildLanguageDirective } from './language.js'
 import { getContentLanguageFromRC } from './context.js'
 import { getVoiceReferenceInstructions } from './voice-reference-instructions.js'
+import type { CreativeProfile } from '../services/creative-profiles.js'
 
 // Default prompts (used when workspace/prompts/<type>.md 文件缺失时兜底)
 export const DEFAULT_PROMPTS: Record<string, { name: string; instructions: string }> = {
@@ -213,6 +214,8 @@ function createThinkingOffFetch(providerName: string, baseURL: string): typeof f
           }
           init = { ...init, body: JSON.stringify(body) }
         } else if (Array.isArray(body?.messages)) {
+          // MiniMax M3 requires adaptive thinking.
+          if (/^minimax-m3(?:[.\-]|$)/i.test(String(body.model || ''))) return fetch(input, init)
           // OpenAI 兼容格式
           Object.assign(body, openaiPatch)
           init = { ...init, body: JSON.stringify(body) }
@@ -242,6 +245,8 @@ function createTemperatureFetch(providerName: string, temperature: number, inner
           body.generationConfig = { ...(body.generationConfig || {}), temperature }
           init = { ...init, body: JSON.stringify(body) }
         } else if (Array.isArray(body?.messages)) {
+          // MiniMax M3 requires adaptive thinking.
+          if (/^minimax-m3(?:[.\-]|$)/i.test(String(body.model || ''))) return fetch(input, init)
           // OpenAI 兼容格式
           body.temperature = temperature
           init = { ...init, body: JSON.stringify(body) }
@@ -282,6 +287,8 @@ function createMaxTokensFetch(providerName: string, inner?: typeof fetch): typeo
           body.generationConfig = { ...(body.generationConfig || {}), maxOutputTokens: defaultMaxTokens }
           init = { ...init, body: JSON.stringify(body) }
         } else if (Array.isArray(body?.messages)) {
+          // MiniMax M3 requires adaptive thinking.
+          if (/^minimax-m3(?:[.\-]|$)/i.test(String(body.model || ''))) return fetch(input, init)
           // OpenAI 兼容格式
           body.max_tokens = defaultMaxTokens
           init = { ...init, body: JSON.stringify(body) }
@@ -353,6 +360,12 @@ function buildInstructions(type: string) {
   return async ({ requestContext }: { requestContext?: RequestContext }) => {
     const defaults = DEFAULT_PROMPTS[type]
     const lang = getContentLanguageFromRC(requestContext)
+    const profile = requestContext?.get('creativeProfile' as never) as CreativeProfile | undefined
+    if (profile) {
+      const module = profile.modules[type]
+      if (!module) throw new Error(`创作角色「${profile.name}」缺少 ${type} 配置`)
+      return [module.prompt, ...module.skills.map(s => `## Skill: ${s.name}\n${s.content}`), getVoiceReferenceInstructions(type, lang), buildLanguageDirective(lang)].filter(Boolean).join('\n\n')
+    }
     const promptFile = await loadAgentPromptFile(type, lang)
     const baseInstructions = promptFile?.instructions || defaults.instructions
     const skillInstructions = await loadAgentSkills(type, lang)
@@ -385,7 +398,7 @@ export const agentRegistry: Record<string, Agent> = Object.fromEntries(
       instructions: buildInstructions(type),
       model: buildModel(type),
       tools: AGENT_TOOLS[type],
-      workspace: skillWorkspaces[type],
+      workspace: ({ requestContext }) => requestContext?.get('creativeProfile' as never) ? undefined : skillWorkspaces[type],
       skillsFormat: 'markdown',
     }),
   ]),

@@ -7,6 +7,7 @@ import { and, desc, eq, gt, type SQL } from 'drizzle-orm'
 import fs from 'node:fs'
 import { getAbsolutePath } from '../utils/storage.js'
 import { downloadVideo, safeTaskError } from './video-download.js'
+import { isOpenAiFitUrl, prepareOpenAiFitImages } from './openai-fit-images.js'
 import { prepareReferenceAudio, resolveReferenceAudioUrls } from './reference-audio.js'
 import { getActiveConfig, getConfigById } from './ai.js'
 import { now } from '../utils/response.js'
@@ -246,10 +247,20 @@ async function processTask(id: number, config: AIConfig) {
       }))
     } else {
       const adapter = getVideoAdapter(config.provider)
-      const resolvedImageUrl = await normalizeVideoReferenceUrl(params.imageUrl)
-      const resolvedFirstFrameUrl = await normalizeVideoReferenceUrl(params.firstFrameUrl)
-      const resolvedLastFrameUrl = await normalizeVideoReferenceUrl(params.lastFrameUrl)
-      const resolvedReferenceImageUrls = await normalizeVideoReferenceUrls(params.referenceImageUrls)
+      let resolvedImageUrl = await normalizeVideoReferenceUrl(params.imageUrl)
+      let resolvedFirstFrameUrl = await normalizeVideoReferenceUrl(params.firstFrameUrl)
+      let resolvedLastFrameUrl = await normalizeVideoReferenceUrl(params.lastFrameUrl)
+      let resolvedReferenceImageUrls = await normalizeVideoReferenceUrls(params.referenceImageUrls)
+      if (config.provider === 'minimax' && isOpenAiFitUrl(config.baseUrl)) {
+        if ((params.referenceImageUrls || []).filter(Boolean).length !== resolvedReferenceImageUrls.length || (params.imageUrl && !resolvedImageUrl) || (params.firstFrameUrl && !resolvedFirstFrameUrl) || (params.lastFrameUrl && !resolvedLastFrameUrl)) throw new Error('参考图片读取失败，请检查素材文件后重试')
+        const unique = [...new Set([resolvedFirstFrameUrl, resolvedImageUrl, resolvedLastFrameUrl, ...resolvedReferenceImageUrls].filter((v): v is string => !!v))]
+        const hosted = await prepareOpenAiFitImages(unique, config.apiKey)
+        const mapping = new Map(unique.map((value, index) => [value, hosted[index]]))
+        resolvedFirstFrameUrl = resolvedFirstFrameUrl ? mapping.get(resolvedFirstFrameUrl)! : null
+        resolvedImageUrl = resolvedImageUrl ? mapping.get(resolvedImageUrl)! : null
+        resolvedLastFrameUrl = resolvedLastFrameUrl ? mapping.get(resolvedLastFrameUrl)! : null
+        resolvedReferenceImageUrls = resolvedReferenceImageUrls.map(value => mapping.get(value)!)
+      }
       // 视频使用公网地址；短音色按厂商能力使用 data URL 或公网地址。
       const resolvedReferenceVideoUrls = resolvePublicMediaUrls(params.referenceVideoUrls, 'video')
       const resolvedReferenceAudioUrls = await resolveReferenceAudioUrls(params.referenceAudioUrls, config.provider)
@@ -432,7 +443,8 @@ async function pollTask(record: SysTaskRecord, config: AIConfig, taskId: string)
               return
             }
           }
-        } else if (pollResp.videoUrl) {
+        } else if (pollResp.videoUrl || (isOpenAiFitUrl(config.baseUrl) && config.provider === 'minimax')) {
+          if (!pollResp.videoUrl) pollResp.videoUrl = `https://openai.fit/v1/videos/${encodeURIComponent(taskId)}/content`
           logTaskSuccess(label, 'poll-complete', { id: record.id, taskId, videoUrl: pollResp.videoUrl })
           await handleVideoComplete(record, pollResp.videoUrl, pollResp.duration)
           return
@@ -541,6 +553,14 @@ async function hasNewerImageTask(record: SysTaskRecord, condition: SQL<unknown>,
   return conflicts
 }
 
+async function openAiFitDownloadOptions(record: SysTaskRecord, url: string) {
+  let parsed: URL
+  try { parsed = new URL(url) } catch { return {} }
+  if (record.provider !== 'minimax' || !record.taskId || !isOpenAiFitUrl(record.configBaseUrl || '') || parsed.origin !== 'https://openai.fit' || parsed.pathname !== `/v1/videos/${encodeURIComponent(record.taskId)}/content`) return {}
+  const config = await recoveryConfig(record)
+  return { headers: { Authorization: `Bearer ${config.apiKey}` } }
+}
+
 async function handleVideoComplete(record: SysTaskRecord, videoUrl: string, duration: number | null | undefined) {
   // 先落库地址与实际时长；后续下载失败仍可恢复，且不重新提交生成。
   const params = { ...parseTaskParams(record.params), resultDuration: duration }
@@ -549,7 +569,7 @@ async function handleVideoComplete(record: SysTaskRecord, videoUrl: string, dura
     .where(eq(schema.sysTask.id, record.id))
   try {
     const localPath = record.localPath && fs.existsSync(getAbsolutePath(record.localPath))
-      ? record.localPath : await downloadVideo(videoUrl, record.id)
+      ? record.localPath : await downloadVideo(videoUrl, record.id, await openAiFitDownloadOptions(record, videoUrl))
     await db.update(schema.sysTask).set({ localPath, stage: 'saving', updatedAt: now() }).where(eq(schema.sysTask.id, record.id))
     await extractVideoPoster(localPath)
     // 完成状态与业务回写原子提交；恢复旧任务不能覆盖用户后来生成的视频。
@@ -733,7 +753,7 @@ function resolvePublicMediaUrls(refs: string[] | null | undefined, kind: 'video'
 
 function normalizeStoredVideoResolution(resolution: string | null | undefined): string | undefined {
   const value = String(resolution || '').trim().toLowerCase()
-  if (value === '480p' || value === '720p' || value === '1080p') return value
+  if (value === '480p' || value === '720p' || value === '768p' || value === '1080p') return value
   if (value === '2k') return '2K'
   return undefined
 }

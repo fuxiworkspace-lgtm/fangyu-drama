@@ -22,6 +22,7 @@ import type {
   VideoPollResponse,
 } from './types'
 import { joinProviderUrl } from './url'
+import { isOpenAiFitUrl } from '../openai-fit-images'
 
 /** 仅支持 MiniMax-H3 系列（前缀匹配，兼容未来 H3.x 变体） */
 const H3_MODEL_PREFIX = 'minimax-h3'
@@ -50,7 +51,8 @@ export class MiniMaxVideoAdapter implements VideoProviderAdapter {
 
   buildGenerateRequest(config: AIConfig, record: VideoGenerationRecord): ProviderRequest {
     const model = record.model || config.model || DEFAULT_MODEL
-    if (!model.toLowerCase().startsWith(H3_MODEL_PREFIX)) {
+    const isFit = isOpenAiFitUrl(config.baseUrl)
+    if (!isFit && !model.toLowerCase().startsWith(H3_MODEL_PREFIX)) {
       throw new Error(`仅支持 MiniMax H3 系列模型（MiniMax-H3*），当前: ${model}`)
     }
 
@@ -62,10 +64,22 @@ export class MiniMaxVideoAdapter implements VideoProviderAdapter {
     const lastFrame = (record.lastFrameUrl || '').trim()
 
     if (!prompt) throw new Error('MiniMax H3 要求必须提供提示词（text content）')
-    if (prompt.length > PROMPT_MAX_CHARS) {
-      throw new Error(`提示词超长：MiniMax H3 上限 ${PROMPT_MAX_CHARS} 字符，当前 ${prompt.length}`)
+    if (isFit) {
+      // Forward the user's selected model and parameters via the provider's /v1/videos channel.
+      const body: Record<string, unknown> = { model, prompt }
+      if (record.aspectRatio) body.ratio = record.aspectRatio
+      if (record.resolution) body.resolution = record.resolution.toUpperCase()
+      if (record.duration != null) body.seconds = record.duration
+      if (firstFrame) { body.image_url = firstFrame; body.reference_type = 'first_frame' }
+      if (lastFrame) body.last_frame_image_url = lastFrame
+      if (refImages.length) body.image_urls = refImages
+      if (refVideos.length) body.video_urls = refVideos
+      if (refAudios.length) body.audio_urls = refAudios
+      if (record.referenceFileUrl || record.referenceLinkUrl) throw new Error('当前视频接口未确认支持文件或网页参考，请移除后重试')
+      return { url: joinProviderUrl(config.baseUrl, '/v1', '/videos'), method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` }, body }
     }
 
+    if (prompt.length > PROMPT_MAX_CHARS) throw new Error(`提示词超长：MiniMax H3 上限 ${PROMPT_MAX_CHARS} 字符，当前 ${prompt.length}`)
     const totalRefs = refImages.length + refVideos.length + refAudios.length + (firstFrame ? 1 : 0) + (lastFrame ? 1 : 0)
     if (refImages.length > REF_LIMITS.images || refVideos.length > REF_LIMITS.videos || refAudios.length > REF_LIMITS.audios || totalRefs > REF_LIMITS.total) {
       throw new Error(`参考素材超限：图片≤${REF_LIMITS.images}、视频≤${REF_LIMITS.videos}、音频≤${REF_LIMITS.audios}、总数≤${REF_LIMITS.total}`)
@@ -109,10 +123,10 @@ export class MiniMaxVideoAdapter implements VideoProviderAdapter {
   }
 
   parseGenerateResponse(result: any): VideoGenResponse {
-    const taskId = result.task_id ?? result.task?.id
+    const taskId = result.task_id ?? result.task?.id ?? result.id
     const state = result.task?.status ?? result.status
     const videoUrl = result.task?.content?.url || result.content?.url || result.video_url
-    if (videoUrl && (!state || state === 'succeeded')) {
+    if (videoUrl && (!state || state === 'succeeded' || state === 'completed')) {
       return { isAsync: false, videoUrl, taskId: taskId == null ? undefined : String(taskId), duration: result.task?.duration ?? result.duration }
     }
     if (taskId != null) return { isAsync: true, taskId: String(taskId) }
@@ -121,7 +135,7 @@ export class MiniMaxVideoAdapter implements VideoProviderAdapter {
 
   buildPollRequest(config: AIConfig, taskId: string): ProviderRequest {
     return {
-      url: joinProviderUrl(config.baseUrl, '/v2', `/query/video_generation/${taskId}`),
+      url: isOpenAiFitUrl(config.baseUrl) ? joinProviderUrl(config.baseUrl, '/v1', `/videos/${encodeURIComponent(taskId)}`) : joinProviderUrl(config.baseUrl, '/v2', `/query/video_generation/${encodeURIComponent(taskId)}`),
       method: 'GET',
       headers: {
         'Authorization': `Bearer ${config.apiKey}`,
@@ -135,10 +149,10 @@ export class MiniMaxVideoAdapter implements VideoProviderAdapter {
     const task = result.task && typeof result.task === 'object' ? result.task : result
     const status = task.status
 
-    if (status === 'succeeded') {
+    if (status === 'succeeded' || status === 'completed') {
       return {
         status: 'completed',
-        videoUrl: task.content?.url || task.video_url,
+        videoUrl: task.content?.url || task.video_url || task.url || task.output?.url,
         duration: task.duration,
       }
     }
@@ -153,7 +167,7 @@ export class MiniMaxVideoAdapter implements VideoProviderAdapter {
 
   extractVideoUrl(result: any): string | null {
     const task = result.task && typeof result.task === 'object' ? result.task : result
-    return task.content?.url || task.video_url || null
+    return task.content?.url || task.video_url || task.url || task.output?.url || null
   }
 
   private normalizeDuration(duration?: number | null): number {
