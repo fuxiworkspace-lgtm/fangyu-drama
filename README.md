@@ -10,7 +10,7 @@
 
 目前提供 **Apple 芯片 Mac（M 系列）**安装包：
 
-1. 打开 [发布页面](https://github.com/fuxiworkspace-lgtm/fangyu-drama/releases/latest)，下载 `fangyu-drama-creative-roles-apple-silicon.dmg`。
+1. 打开 [发布页面](https://github.com/fuxiworkspace-lgtm/fangyu-drama/releases/latest)，下载 Apple 芯片版 DMG 安装包。
 2. 打开 DMG，将「房语漫剧」拖入「Applications」文件夹。
 3. 在「应用程序」中打开房语漫剧。
 
