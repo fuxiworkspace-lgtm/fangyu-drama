@@ -14,6 +14,7 @@ import { now } from '../utils/response.js'
 import { downloadFile, fetchImageAsCompressedDataUrl, generateImageThumb, readImageAsCompressedDataUrl, readImageAsDataUrl, saveBase64Image } from '../utils/storage.js'
 import { extractVideoPoster } from '../utils/video-poster.js'
 import { getImageAdapter, getVideoAdapter } from './adapters/registry'
+import { getDramaNegativePrompt, withNegativePrompt } from './style-preset.js'
 import type { AIConfig } from './adapters/types'
 import { logTaskError, logTaskPayload, logTaskProgress, logTaskStart, logTaskSuccess, logTaskWarn, redactUrl } from '../utils/task-logger.js'
 
@@ -74,20 +75,34 @@ interface GenerateVideoParams {
   forceNew?: boolean
 }
 
+async function resolvePromptDramaId(params: { dramaId?: number; storyboardId?: number; characterId?: number; sceneId?: number; propId?: number }): Promise<number | undefined> {
+  if (params.dramaId) return params.dramaId
+  if (params.storyboardId) {
+    const [shot] = await db.select().from(schema.storyboards).where(eq(schema.storyboards.id, params.storyboardId))
+    if (shot) { const [episode] = await db.select().from(schema.episodes).where(eq(schema.episodes.id, shot.episodeId)); if (episode) return episode.dramaId }
+  }
+  if (params.characterId) { const [row] = await db.select().from(schema.characters).where(eq(schema.characters.id, params.characterId)); if (row) return row.dramaId }
+  if (params.sceneId) { const [row] = await db.select().from(schema.scenes).where(eq(schema.scenes.id, params.sceneId)); if (row) return row.dramaId }
+  if (params.propId) { const [row] = await db.select().from(schema.props).where(eq(schema.props.id, params.propId)); if (row) return row.dramaId }
+  return undefined
+}
+
 export async function generateImage(params: GenerateImageParams): Promise<number> {
   // 指定配置（集锁定）可能已停用/删除/厂商收敛，失效时回退到当前启用配置，避免生成被旧引用卡死
   const config = params.configId
     ? (await getConfigById(params.configId)) ?? await getActiveConfig('image')
     : await getActiveConfig('image')
   if (!config) throw new Error('未配置图片模型，请先到「设置」页添加并启用 AI 服务')
+  const dramaId = await resolvePromptDramaId(params)
+  const prompt = withNegativePrompt(params.prompt, await getDramaNegativePrompt(dramaId))
 
   const id = await createTask('image', config, {
     storyboardId: params.storyboardId,
-    dramaId: params.dramaId,
+    dramaId,
     sceneId: params.sceneId,
     characterId: params.characterId,
     propId: params.propId,
-    prompt: params.prompt,
+    prompt,
     model: params.model || config.model,
   }, {
     size: params.size || '1920x1080',
@@ -129,12 +144,15 @@ export async function generateVideo(params: GenerateVideoParams): Promise<number
       : await getActiveConfig('video')
     if (!config) throw new Error('未配置视频模型，请先到「设置」页添加并启用 AI 服务')
 
+    const dramaId = await resolvePromptDramaId(params)
+    const prompt = withNegativePrompt(params.prompt, await getDramaNegativePrompt(dramaId))
+
     params.referenceAudioUrls = await prepareReferenceAudio(params.referenceAudioUrls, config.provider)
 
     const id = await createTask('video', config, {
       storyboardId: params.storyboardId,
-      dramaId: params.dramaId,
-      prompt: params.prompt,
+      dramaId,
+      prompt,
       model: params.model || config.model,
     }, {
       referenceMode: params.referenceMode || 'reference',
@@ -236,7 +254,8 @@ async function processTask(id: number, config: AIConfig) {
 
     if (type === 'image') {
       const adapter = getImageAdapter(config.provider)
-      const resolvedReferenceImages = await normalizeReferenceImages(params.referenceImages)
+      const resolvedReferenceImages = await normalizeReferenceImages(params.referenceImages, !!record.characterId)
+      if ((params.referenceImages || []).filter(Boolean).length && resolvedReferenceImages.length !== new Set((params.referenceImages || []).filter(Boolean)).size) throw new Error('人物参考图读取失败，请检查或重新上传人物卡后重试')
       ;({ url, method, headers, body } = adapter.buildGenerateRequest(config, {
         id: record.id,
         model: record.model,
@@ -651,7 +670,7 @@ export async function resumeInterruptedTasks() {
 
 // ─── 参考素材归一化 ───────────────────────────────────────────────
 
-async function normalizeReferenceImages(refs: string[] | null | undefined): Promise<string[]> {
+async function normalizeReferenceImages(refs: string[] | null | undefined, characterCard = false): Promise<string[]> {
   if (!Array.isArray(refs) || !refs.length) return []
 
   const deduped = Array.from(
@@ -668,9 +687,9 @@ async function normalizeReferenceImages(refs: string[] | null | undefined): Prom
       const localPath = value.startsWith('/static/') ? value.slice(1) : value
       try {
         return await readImageAsCompressedDataUrl(localPath, {
-          maxWidth: 768,
-          maxHeight: 768,
-          quality: 68,
+          maxWidth: characterCard ? 1536 : 768,
+          maxHeight: characterCard ? 1536 : 768,
+          quality: characterCard ? 85 : 68,
         })
       } catch (err) {
         logTaskWarn('ImageTask', 'reference-read-failed', { path: localPath, error: (err as Error).message })
@@ -681,9 +700,9 @@ async function normalizeReferenceImages(refs: string[] | null | undefined): Prom
     if (/^https?:\/\//.test(value)) {
       try {
         return await fetchImageAsCompressedDataUrl(value, {
-          maxWidth: 768,
-          maxHeight: 768,
-          quality: 68,
+          maxWidth: characterCard ? 1536 : 768,
+          maxHeight: characterCard ? 1536 : 768,
+          quality: characterCard ? 85 : 68,
         })
       } catch (err) {
         logTaskWarn('ImageTask', 'reference-fetch-failed', { url: value, error: (err as Error).message })

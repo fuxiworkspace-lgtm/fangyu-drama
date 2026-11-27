@@ -191,6 +191,7 @@ export const stylePresets = sqliteTable('style_presets', {
   name: text('name').notNull(),
   value: text('value').notNull(),
   prompt: text('prompt').notNull(),
+  negativePrompt: text('negative_prompt'),
   description: text('description'),
   sortOrder: integer('sort_order').default(0),
   isActive: integer('is_active', { mode: 'boolean' }).default(true),

@@ -7,6 +7,8 @@ import { buildAgentRequestContext } from '../agents/context.js'
 import { mastra } from '../mastra/index.js'
 import { success, badRequest } from '../utils/response.js'
 import { logTaskError, logTaskPayload, logTaskProgress, logTaskStart, logTaskSuccess } from '../utils/task-logger.js'
+import { sqlite } from '../db/index.js'
+import { createDraft, finishDraft } from '../services/creative-versions.js'
 
 const app = new Hono()
 
@@ -49,6 +51,7 @@ app.post('/:type/chat', async (c) => {
     logTaskError('Agent', agentType, { reason: 'missing drama_id or episode_id' })
     return badRequest(c, '需要 drama_id 与 episode_id')
   }
+  if (!sqlite.prepare('SELECT id FROM episodes WHERE id = ? AND drama_id = ? AND deleted_at IS NULL').get(episode_id, drama_id)) return badRequest(c, '剧集不属于当前项目')
 
   const agent = mastra.getAgent(agentType)
   if (!agent) {
@@ -56,11 +59,13 @@ app.post('/:type/chat', async (c) => {
     return badRequest(c, 'Agent 不存在')
   }
 
+  const draftId = body.preview === true && ['script_rewriter', 'storyboard_breaker'].includes(agentType) ? createDraft(episode_id, agentType === 'script_rewriter' ? 'script' : 'storyboard') : undefined
   const requestContext = buildAgentRequestContext({
     episodeId: episode_id,
     dramaId: drama_id,
     modelOverride: body.model || undefined,
     textConfigId: body.config_id || undefined,
+    draftId,
   })
 
   const startTime = performance.now()
@@ -70,6 +75,7 @@ app.post('/:type/chat', async (c) => {
       [{ role: 'user', content: message }],
       { maxSteps: 20, requestContext },
     )
+    if (draftId && !finishDraft(draftId, (result as any).finishReason !== 'length')) return badRequest(c, '生成未完成或没有保存结果，正式内容未改变，请重试')
 
     const elapsed = ((performance.now() - startTime) / 1000).toFixed(1)
     logTaskSuccess('Agent', agentType, { elapsedSeconds: elapsed })
@@ -98,8 +104,10 @@ app.post('/:type/chat', async (c) => {
       text: result.text || '',
       toolCalls: normalizedToolCalls,
       toolResults: normalizedToolResults,
+      draft_id: draftId,
     })
   } catch (err: any) {
+    if (draftId) finishDraft(draftId, false)
     const elapsed = ((performance.now() - startTime) / 1000).toFixed(1)
     logTaskError('Agent', agentType, { elapsedSeconds: elapsed, error: err.message })
     console.error(err.stack || err)

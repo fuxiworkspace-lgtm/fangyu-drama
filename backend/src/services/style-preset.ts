@@ -14,3 +14,18 @@ export async function getDramaStylePrompt(dramaId: number | null | undefined): P
     .where(and(eq(schema.stylePresets.value, drama.style), eq(schema.stylePresets.isActive, true)))
   return preset?.prompt || ''
 }
+
+/** 请求生成时读取该项目的风格负面要求，已停用或不存在时不注入。 */
+export async function getDramaNegativePrompt(dramaId: number | null | undefined): Promise<string> {
+  if (!dramaId) return ''
+  const [drama] = await db.select().from(schema.dramas).where(eq(schema.dramas.id, dramaId))
+  if (!drama?.style) return ''
+  const [preset] = await db.select().from(schema.stylePresets)
+    .where(and(eq(schema.stylePresets.value, drama.style), eq(schema.stylePresets.isActive, true)))
+  return preset?.negativePrompt?.trim() || ''
+}
+
+/** 目前适配器没有通用的负面参数，将避免事项明确附在提示词中交给模型。 */
+export function withNegativePrompt(prompt: string, negative: string): string {
+  return negative.trim() ? `${prompt}\n\n请避免出现：${negative.trim()}` : prompt
+}

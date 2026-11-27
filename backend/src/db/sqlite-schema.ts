@@ -379,9 +379,15 @@ const REMOVE_SQL = 'DELETE FROM style_presets WHERE "value" = ? AND "prompt" = ?
 export function initSqliteSchema(sqlite: Database.Database) {
   sqlite.exec(`CREATE TABLE IF NOT EXISTS creative_profiles (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, modules TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`)
   sqlite.exec(`CREATE TABLE IF NOT EXISTS drama_creative_profiles (drama_id INTEGER PRIMARY KEY, profile_id INTEGER NOT NULL)`)
+  const profileColumns = new Set((sqlite.prepare('PRAGMA table_info(creative_profiles)').all() as { name: string }[]).map(c => c.name))
+  if (!profileColumns.has('guide')) sqlite.exec("ALTER TABLE creative_profiles ADD COLUMN guide TEXT NOT NULL DEFAULT '{}'")
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS creative_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, episode_id INTEGER NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL, payload TEXT NOT NULL, baseline TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`)
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS creative_default_guide (id INTEGER PRIMARY KEY CHECK(id = 1), guide TEXT NOT NULL)`)
   for (const statement of sqliteSchemaStatements) {
     sqlite.exec(statement)
   }
+  const styleColumns = new Set((sqlite.prepare('PRAGMA table_info(style_presets)').all() as { name: string }[]).map(c => c.name))
+  if (!styleColumns.has('negative_prompt')) sqlite.exec('ALTER TABLE style_presets ADD COLUMN negative_prompt TEXT')
   // 兼容已安装的桌面版；仅增加任务恢复元数据，不改写历史生成结果。
   const taskColumns = new Set((sqlite.prepare('PRAGMA table_info(sys_task)').all() as { name: string }[]).map(c => c.name))
   for (const [name, type] of Object.entries({ config_id: 'INTEGER', config_base_url: 'TEXT', stage: 'TEXT', error_code: 'TEXT' })) {

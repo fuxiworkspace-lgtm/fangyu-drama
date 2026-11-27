@@ -11,6 +11,7 @@ import { now } from '../../utils/response.js'
 import { logTaskProgress, logTaskSuccess } from '../../utils/task-logger.js'
 import { getDramaId, getEpisodeId } from '../context.js'
 import { resolveVoiceMentions } from '../../services/character-voice-references.js'
+import { writeStoryboardDraft } from '../../services/creative-versions.js'
 
 async function validateVideoPromptVoices(prompt: string | undefined, dramaId: number, characterIds: number[] = []) {
   if (!prompt?.includes('#')) return
@@ -69,7 +70,7 @@ async function getEpisodePropIds(episodeId: number) {
   return new Set(links.map(link => link.propId))
 }
 
-async function validateStoryboardBindings(episodeId: number, dramaId: number, sceneId: number | null | undefined, characterIds: number[] | undefined, propIds?: number[] | undefined) {
+async function validateStoryboardBindings(episodeId: number, dramaId: number, sceneId: number | null | undefined, characterIds: number[] | undefined, propIds?: number[] | undefined, preview = false) {
   const episodeSceneIds = await getEpisodeSceneIds(episodeId)
   const episodeCharacterIds = await getEpisodeCharacterIds(episodeId)
   const episodePropIds = await getEpisodePropIds(episodeId)
@@ -80,7 +81,7 @@ async function validateStoryboardBindings(episodeId: number, dramaId: number, sc
     if (!scene || scene.dramaId !== dramaId || scene.deletedAt) {
       throw new Error(`scene_id ${sceneId} 不属于当前项目`)
     }
-    await db.insert(schema.episodeScenes).values({ episodeId, sceneId, createdAt: now() })
+    if (!preview) await db.insert(schema.episodeScenes).values({ episodeId, sceneId, createdAt: now() })
   }
 
   const uniqueCharacterIds = [...new Set((characterIds || []).filter(Boolean))]
@@ -90,7 +91,7 @@ async function validateStoryboardBindings(episodeId: number, dramaId: number, sc
     if (!character || character.dramaId !== dramaId || character.deletedAt) {
       throw new Error(`character_id ${characterId} 不属于当前项目`)
     }
-    await db.insert(schema.episodeCharacters).values({ episodeId, characterId, createdAt: now() })
+    if (!preview) await db.insert(schema.episodeCharacters).values({ episodeId, characterId, createdAt: now() })
   }
 
   const uniquePropIds = [...new Set((propIds || []).filter(Boolean))]
@@ -100,7 +101,7 @@ async function validateStoryboardBindings(episodeId: number, dramaId: number, sc
     if (!prop || prop.dramaId !== dramaId || prop.deletedAt) {
       throw new Error(`prop_id ${propId} 不属于当前项目`)
     }
-    await db.insert(schema.episodeProps).values({ episodeId, propId, createdAt: now() })
+    if (!preview) await db.insert(schema.episodeProps).values({ episodeId, propId, createdAt: now() })
   }
 }
 
@@ -270,6 +271,7 @@ const saveStoryboards = createTool({
     const ids = requireIds(context)
     if ('error' in ids) return ids
     const { episodeId, dramaId } = ids
+    const draftId = context?.requestContext?.get('draftId' as never) as number | undefined
     const ts = now()
     logTaskProgress('StoryboardTool', 'save-begin', {
       episodeId,
@@ -285,8 +287,12 @@ const saveStoryboards = createTool({
       if (description.length < 12 || /^(测试|test|示例|placeholder)[\s\w\-]*$/i.test(description)) {
         throw new Error('分镜画面描述不完整或为测试内容，请根据剧本重新生成，勿使用占位文字')
       }
-      await validateStoryboardBindings(episodeId, dramaId, sb.scene_id, sb.character_ids, sb.prop_ids)
+      await validateStoryboardBindings(episodeId, dramaId, sb.scene_id, sb.character_ids, sb.prop_ids, !!draftId)
       await validateVideoPromptVoices(sb.video_prompt, dramaId, sb.character_ids)
+    }
+    if (draftId) {
+      writeStoryboardDraft(draftId, episodeId, storyboards, !!replace_existing)
+      return { message: `Saved ${storyboards.length} storyboards to draft`, count: storyboards.length }
     }
     if (replace_existing === true) {
       const existingStoryboardRows = await db.select().from(schema.storyboards)
@@ -389,6 +395,7 @@ const updateStoryboard = createTool({
     duration: z.number().optional(),
   }),
   execute: async ({ storyboard_id, ...fields }, context) => {
+    if (context?.requestContext?.get('draftId' as never)) throw new Error('草稿生成时不能修改正式分镜，请使用 save_storyboards 写入草稿')
     const ids = requireIds(context)
     if ('error' in ids) return ids
     const { episodeId, dramaId } = ids

@@ -19,7 +19,7 @@ import { loadAgentPromptFile, loadBasePromptFile } from './prompts.js'
 import { buildLanguageDirective } from './language.js'
 import { getContentLanguageFromRC } from './context.js'
 import { getVoiceReferenceInstructions } from './voice-reference-instructions.js'
-import type { CreativeProfile } from '../services/creative-profiles.js'
+import { formatGuide, type CreativeProfile } from '../services/creative-profiles.js'
 
 // Default prompts (used when workspace/prompts/<type>.md 文件缺失时兜底)
 export const DEFAULT_PROMPTS: Record<string, { name: string; instructions: string }> = {
@@ -364,14 +364,16 @@ function buildInstructions(type: string) {
     if (profile) {
       const module = profile.modules[type]
       if (!module) throw new Error(`创作角色「${profile.name}」缺少 ${type} 配置`)
-      return [module.prompt, ...module.skills.map(s => `## Skill: ${s.name}\n${s.content}`), getVoiceReferenceInstructions(type, lang), buildLanguageDirective(lang)].filter(Boolean).join('\n\n')
+      const guideBlock = formatGuide(profile.guide || {})
+      return [module.prompt, guideBlock, ...module.skills.map(s => `## Skill: ${s.name}\n${s.content}`), getVoiceReferenceInstructions(type, lang), buildLanguageDirective(lang)].filter(Boolean).join('\n\n')
     }
     const promptFile = await loadAgentPromptFile(type, lang)
     const baseInstructions = promptFile?.instructions || defaults.instructions
     const skillInstructions = await loadAgentSkills(type, lang)
     const languageDirective = buildLanguageDirective(lang)
     const voiceInstructions = getVoiceReferenceInstructions(type, lang)
-    return [baseInstructions, skillInstructions, voiceInstructions, languageDirective]
+    const defaultGuide = requestContext?.get('defaultGuide' as never) as Record<string, string> | undefined
+    return [baseInstructions, formatGuide(defaultGuide || {}), skillInstructions, voiceInstructions, languageDirective]
       .filter(Boolean)
       .join('\n\n')
   }

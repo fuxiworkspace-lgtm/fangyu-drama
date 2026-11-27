@@ -199,6 +199,8 @@
             </div>
             <div class="toolbar-right">
               <span v-if="scriptLen" class="char-count">{{ t('episode.script.charCount', { n: scriptLen }) }}</span>
+              <button class="btn btn-sm" :disabled="rn" @click="openVersions('script')">草稿与历史</button>
+              <button v-if="scriptContent" class="btn btn-sm" :disabled="rn" @click="saveScr">保存剧本</button>
               <button v-if="rawContent" class="btn btn-sm" @click="skipRewrite">
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/><path d="M13 18l6-6-6-6"/></svg>
                 {{ t('episode.script.skipRewrite') }}
@@ -362,6 +364,7 @@
                     <span class="afp-label">{{ t('episode.asset.finalPromptTurnaround') }}</span>
                     <span :class="['afp-text', !(c.final_prompt || c.finalPrompt) && 'dim']">{{ c.final_prompt || c.finalPrompt || t('episode.asset.finalPromptAutoTurnaround') }}</span>
                   </div>
+                  <CharacterReference :character="c" @updated="refresh" />
                   <CharacterVoice :character="c" @updated="updateCharacterVoice" />
                 </div>
               </article>
@@ -490,6 +493,7 @@
               <span class="tag mono">{{ t('episode.sb.segmentStat', { n: sbs.length, dur: totalDuration }) }}</span>
               <span class="tag mono" :title="t('episode.vid.aspectRatio')">{{ dramaAspectRatio }}</span>
               <div class="ml-auto flex gap-1">
+                <button class="btn btn-sm" :disabled="rn" @click="openVersions('storyboard')">草稿与历史</button>
                 <button class="btn btn-sm" :disabled="rn" @click="doBreakdown">
                   <Loader2 v-if="rt === 'storyboard_breaker'" :size="11" class="animate-spin" />
                   <svg v-else width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
@@ -1445,7 +1449,7 @@
         @confirm="confirmDeleteAsset"
         @cancel="assetDelete.open = false"
       />
-      <ConfirmDialog :open="rewriteConfirmOpen" title="重新改写剧本" message="重新改写会覆盖当前剧本内容，确定继续吗？" confirm-text="继续改写" @cancel="rewriteConfirmOpen = false" @confirm="confirmRewrite" />
+      <CreativeVersionDialog :open="versionDialog.open" :episode-id="epId" :kind="versionDialog.kind" :preferred-id="versionDialog.preferredId" @close="versionDialog.open = false" @applied="refresh" />
     </main>
     </div>
   </div>
@@ -1492,7 +1496,8 @@ const { running: rn, runningType: rt, run: runAgent } = useAgent()
 const localRaw = ref(''), localScript = ref('')
 const rawContent = computed(() => episode.value?.content || '')
 const scriptContent = computed(() => episode.value?.script_content || episode.value?.scriptContent || '')
-const rewriteConfirmOpen = ref(false)
+const versionDialog = reactive({ open: false, kind: 'script', preferredId: 0 })
+function openVersions(kind, preferredId = 0) { if (kind === 'script' && localScript.value !== scriptContent.value) { toast.warning('请先保存当前剧本修改'); return }; versionDialog.kind = kind; versionDialog.preferredId = preferredId; versionDialog.open = true }
 const epId = computed(() => episode.value?.id || 0)
 const rawLen = computed(() => localRaw.value.replace(/\s/g, '').length || 0)
 const scriptLen = computed(() => localScript.value.replace(/\s/g, '').length || 0)
@@ -2742,19 +2747,20 @@ async function refresh() {
 }
 
 async function saveRaw() { await episodeAPI.update(epId.value, { content: localRaw.value }); episode.value.content = localRaw.value }
-function saveScr() { episodeAPI.update(epId.value, { script_content: localScript.value }); episode.value.script_content = localScript.value }
+async function persistScript() { await episodeAPI.update(epId.value, { script_content: localScript.value }); episode.value.script_content = localScript.value }
+async function saveScr() { try { await persistScript(); toast.success('剧本已保存') } catch(e) { toastError(e) } }
 // 发给 Agent 的 message 是功能性提示词而非 UI 文案：产出语言由后端全局「内容语言」指令控制，
 // 这里保持中文不随界面语言变化
-function doRewrite() { if (scriptContent.value) { rewriteConfirmOpen.value = true; return }; confirmRewrite() }
-async function confirmRewrite() { rewriteConfirmOpen.value = false; try { await saveRaw(); runAgent('script_rewriter', '请读取剧本并改写为格式化剧本，然后保存', dramaId, epId.value, refresh, chatModelOverride(), chatConfigId()) } catch (e) { toastError(e) } }
-function skipRewrite() {
+function doRewrite() { if (localScript.value !== scriptContent.value) { toast.warning('请先保存当前剧本修改'); return }; confirmRewrite() }
+async function confirmRewrite() { try { await saveRaw(); runAgent('script_rewriter', '请读取剧本并改写为格式化剧本，然后保存', dramaId, epId.value, data => openVersions('script', data.draft_id), chatModelOverride(), chatConfigId(), true) } catch (e) { toastError(e) } }
+async function skipRewrite() {
   const raw = (localRaw.value || rawContent.value || '').trim()
   if (!raw) {
     toast.warning(t('episode.script.rawRequired'))
     return
   }
   localScript.value = raw
-  saveScr()
+  try { await persistScript() } catch (e) { toastError(e); return }
   toast.success(t('episode.script.skipDone'))
   panel.value = 'production'
   prodTab.value = 'assets'
@@ -2770,10 +2776,10 @@ const extractingTargets = ref([])
 const extractingLabels = computed(() => EXTRACT_TARGETS.value.filter(x => extractingTargets.value.includes(x.key)).map(x => x.label).join(t('common.listJoin')))
 function isExtracting(target) { return extractingTargets.value.includes(target) }
 
-function doExtract(target) {
+async function doExtract(target) {
   if (isExtracting(target) || !epId.value) return
-  saveScr()
   extractingTargets.value.push(target)
+  try { await persistScript() } catch (e) { extractingTargets.value = extractingTargets.value.filter(x => x !== target); toastError(e); return }
   episodeAPI.extract(epId.value, target, chatModelOverride(), chatConfigId())
     .then(() => pollExtractStatus(target))
     .catch(e => {
@@ -2907,7 +2913,7 @@ function doBreakdown() {
 - 每个镜头必须根据剧本内容，从上述当前集已有角色中选出出场的角色绑定 character_ids（ID 必须来自上述列表；有角色出场就必须绑定，不要遗漏）
 - 每个镜头尽量匹配上述已有场景填写 scene_id（ID 必须来自上述列表），不要凭空创造新场景
 - 每个镜头出现关键道具（被使用、交接、特写或在画面中明显可见）时，从上述当前集已有道具中绑定 prop_ids（ID 必须来自上述列表）；没有道具出现可传空数组
-- 只有纯环境空镜头才可以不绑定角色`, dramaId, epId.value, onBreakdownDone, chatModelOverride(), chatConfigId())
+- 只有纯环境空镜头才可以不绑定角色`, dramaId, epId.value, data => openVersions('storyboard', data.draft_id), chatModelOverride(), chatConfigId(), true)
 }
 
 /** 拆分完成后刷新并自动补齐缺失的视频提示词（兜住 Agent 漏写/截断） */

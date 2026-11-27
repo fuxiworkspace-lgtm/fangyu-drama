@@ -209,6 +209,7 @@
                   <span v-if="!p.is_active" class="tag">{{ t('settings.common.disabled') }}</span>
                 </div>
                 <div class="config-sub mono truncate">{{ p.prompt }}</div>
+                <div v-if="p.negative_prompt" class="config-sub truncate">{{ t('settings.styleDialog.negative') }}：{{ p.negative_prompt }}</div>
                 <div v-if="p.description" class="config-sub truncate">{{ p.description }}</div>
               </div>
               <label class="config-switch">
@@ -614,6 +615,11 @@
           <label class="field">
             <span class="field-label">{{ t('settings.styleDialog.prompt') }} <span class="required">*</span></span>
             <textarea v-model="styleForm.prompt" class="textarea" rows="3" :placeholder="t('settings.styleDialog.promptPlaceholder')"></textarea>
+          </label>
+          <label class="field">
+            <span class="field-label">{{ t('settings.styleDialog.negative') }}</span>
+            <textarea v-model="styleForm.negative_prompt" class="textarea" rows="3" :placeholder="t('settings.styleDialog.negativePlaceholder')"></textarea>
+            <span class="field-hint">{{ t('settings.styleDialog.negativeHint') }}</span>
           </label>
           <label class="field">
             <span class="field-label">{{ t('settings.styleDialog.description') }}</span>
@@ -1206,7 +1212,7 @@ async function saveSkill(id) {
 const stylePresets = ref([])
 const styleDialog = ref(false)
 const styleEditId = ref(null)
-const styleForm = reactive({ name: '', value: '', prompt: '', description: '', sort_order: 0 })
+const styleForm = reactive({ name: '', value: '', prompt: '', negative_prompt: '', description: '', sort_order: 0 })
 
 async function loadStylePresets() {
   try { stylePresets.value = await stylePresetAPI.list(true) } catch (e) { toastError(e) }
@@ -1241,7 +1247,7 @@ async function confirmDelStyle() {
 function startAddStyle() {
   styleEditId.value = null
   Object.assign(styleForm, {
-    name: '', value: '', prompt: '', description: '',
+    name: '', value: '', prompt: '', negative_prompt: '', description: '',
     sort_order: (stylePresets.value.at(-1)?.sort_order ?? 0) + 1,
   })
   styleDialog.value = true
@@ -1253,6 +1259,7 @@ function startEditStyle(p) {
     name: p.name,
     value: p.value,
     prompt: p.prompt,
+    negative_prompt: p.negative_prompt || '',
     description: p.description || '',
     sort_order: p.sort_order ?? 0,
   })
@@ -1269,6 +1276,7 @@ async function saveStyle() {
       await stylePresetAPI.update(styleEditId.value, {
         name: styleForm.name,
         prompt: styleForm.prompt,
+        negative_prompt: styleForm.negative_prompt,
         description: styleForm.description,
         sort_order: styleForm.sort_order,
       })

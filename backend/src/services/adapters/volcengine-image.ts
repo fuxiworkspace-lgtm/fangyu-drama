@@ -24,6 +24,12 @@ export class VolcEngineImageAdapter implements ImageProviderAdapter {
       model,
       prompt: record.prompt,
     }
+    if (record.referenceImages) {
+      let refs: unknown
+      try { refs = JSON.parse(record.referenceImages) } catch { throw new Error('参考图片格式无效') }
+      if (!Array.isArray(refs) || !refs.length || refs.some(v => typeof v !== 'string' || !v.startsWith('data:image/'))) throw new Error('参考图片格式无效')
+      body.image = refs.length === 1 ? refs[0] : refs
+    }
 
     // 尺寸参数
     if (record.size) {

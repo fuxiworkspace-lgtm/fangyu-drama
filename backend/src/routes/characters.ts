@@ -9,6 +9,7 @@ import { getAbsolutePath } from '../utils/storage.js'
 import { toSnakeCase } from '../utils/transform.js'
 import { generateImage } from '../services/generation.js'
 import { getDramaStylePrompt } from '../services/style-preset.js'
+import { characterReferenceImages } from '../services/character-reference.js'
 import { ensureCharacterFinalPrompt } from '../services/final-prompt.js'
 import { logTaskError, logTaskStart, logTaskSuccess } from '../utils/task-logger.js'
 
@@ -145,6 +146,12 @@ app.put('/:id', async (c) => {
     if (snakeKey in body) updates[key] = body[snakeKey]
     else if (key in body) updates[key] = body[key]
   }
+  if (body.reference_images !== undefined) {
+    if (!Array.isArray(body.reference_images) || body.reference_images.length > 5 || body.reference_images.some((v: unknown) => typeof v !== 'string' || !/^\/?static\/uploads\/[a-zA-Z0-9._/-]+$/.test(v) || v.includes('..'))) return badRequest(c, '人物参考图无效，请重新上传')
+    updates.referenceImages = JSON.stringify([...new Set(body.reference_images)])
+  } else if (typeof body.image_url === 'string' && body.image_url === body.local_path && /^\/?static\/uploads\//.test(body.image_url)) {
+    updates.referenceImages = JSON.stringify([body.image_url])
+  }
   // 手动编辑最终提示词时以传入值为准；未传入则保留原值（修改信息时不再自动置空）
   if (body.final_prompt !== undefined) updates.finalPrompt = body.final_prompt || null
   else if (body.finalPrompt !== undefined) updates.finalPrompt = body.finalPrompt || null
@@ -175,7 +182,9 @@ app.post('/:id/generate-image', async (c) => {
   const prompt = finalPrompt || characterImagePrompt(char, stylePrompt)
   try {
     logTaskStart('CharacterImage', 'generate', { characterId: id, episodeId: ep.id, dramaId: char.dramaId })
-    const genId = await generateImage({ characterId: id, dramaId: char.dramaId, prompt, model: body.model, size: CHARACTER_IMAGE_SIZE, configId: body.config_id ?? ep.imageConfigId ?? undefined })
+    const referenceImages = characterReferenceImages(char)
+    const referencePrompt = referenceImages.length ? `${prompt}\n\n请参考所附人物卡，保持人物面部特征、发型和主要辨识特征一致，并结合文字与项目风格生成角色形象。` : prompt
+    const genId = await generateImage({ characterId: id, dramaId: char.dramaId, prompt: referencePrompt, referenceImages, model: body.model, size: CHARACTER_IMAGE_SIZE, configId: body.config_id ?? ep.imageConfigId ?? undefined })
     logTaskSuccess('CharacterImage', 'generate', { characterId: id, generationId: genId })
     return success(c, { image_generation_id: genId })
   } catch (err: any) {
@@ -220,7 +229,9 @@ app.post('/batch-generate-images', async (c) => {
     const finalPrompt = await ensureCharacterFinalPrompt(char, ep.id, false, { model: body.text_model, configId: body.text_config_id ?? undefined })
     const prompt = finalPrompt || characterImagePrompt(char, stylePrompt)
     try {
-      const genId = await generateImage({ characterId: cid, dramaId: char.dramaId, prompt, model: body.model, size: CHARACTER_IMAGE_SIZE, configId: body.config_id ?? ep.imageConfigId ?? undefined })
+      const referenceImages = characterReferenceImages(char)
+      const referencePrompt = referenceImages.length ? `${prompt}\n\n请参考所附人物卡，保持人物面部特征、发型和主要辨识特征一致，并结合文字与项目风格生成角色形象。` : prompt
+      const genId = await generateImage({ characterId: cid, dramaId: char.dramaId, prompt: referencePrompt, referenceImages, model: body.model, size: CHARACTER_IMAGE_SIZE, configId: body.config_id ?? ep.imageConfigId ?? undefined })
       results.push(genId)
     } catch {}
   }

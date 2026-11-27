@@ -24,6 +24,7 @@ app.post('/', async (c) => {
   if (!body.value?.trim()) return badRequest(c, '风格 key 必填')
   if (!VALUE_PATTERN.test(body.value.trim())) return badRequest(c, '风格 key 仅支持小写字母、数字、中划线')
   if (!body.prompt?.trim()) return badRequest(c, '提示词片段必填')
+  if (body.negative_prompt != null && typeof body.negative_prompt !== 'string') return badRequest(c, '负面提示词必须是文本')
 
   const value = body.value.trim()
   const [dup] = await db.select().from(schema.stylePresets)
@@ -35,6 +36,7 @@ app.post('/', async (c) => {
     name: body.name.trim(),
     value,
     prompt: body.prompt.trim(),
+    negativePrompt: body.negative_prompt?.trim() || null,
     description: body.description || null,
     sortOrder: Number(body.sort_order ?? body.sortOrder ?? 0),
     isActive: body.is_active === false || body.is_active === 0 ? false : true,
@@ -57,6 +59,10 @@ app.put('/:id', async (c) => {
   const updates: Record<string, any> = { updatedAt: now() }
   if (body.name !== undefined) updates.name = String(body.name).trim()
   if (body.prompt !== undefined) updates.prompt = String(body.prompt).trim()
+  if (body.negative_prompt !== undefined) {
+    if (body.negative_prompt !== null && typeof body.negative_prompt !== 'string') return badRequest(c, '负面提示词必须是文本')
+    updates.negativePrompt = body.negative_prompt?.trim() || null
+  }
   if (body.description !== undefined) updates.description = body.description || null
   if (body.sort_order !== undefined || body.sortOrder !== undefined) {
     updates.sortOrder = Number(body.sort_order ?? body.sortOrder)

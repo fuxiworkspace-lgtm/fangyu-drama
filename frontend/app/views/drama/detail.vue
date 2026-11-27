@@ -258,6 +258,7 @@
                     <span class="afp-label">{{ t('episode.asset.finalPromptTurnaround') }}</span>
                     <span :class="['afp-text', !m.finalPrompt && 'dim']">{{ m.finalPrompt || t('episode.asset.finalPromptAutoTurnaround') }}</span>
                   </div>
+                  <CharacterReference :character="m" @updated="load" />
                   <CharacterVoice :character="m" @updated="updateCharacterVoice" />
                 </div>
               </article>

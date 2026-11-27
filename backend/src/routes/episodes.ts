@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import { updateEpisodeWithScriptHistory } from '../services/creative-versions.js'
 import { and, eq, isNull } from 'drizzle-orm'
 import { db, getInsertId, schema } from '../db/index.js'
 import { success, notFound, badRequest, now } from '../utils/response.js'
@@ -64,6 +65,10 @@ app.put('/:id', async (c) => {
   if (Object.keys(updates).length === 0) return badRequest(c, '没有可更新的字段')
   if ('resolution' in updates && !['480p', '720p', '768p', '1080p', '2k'].includes(updates.resolution)) {
     return badRequest(c, 'resolution 只支持 480p / 720p / 768p / 1080p / 2k')
+  }
+  if ('script_content' in updates) {
+    if (updates.script_content !== null && typeof updates.script_content !== 'string') return badRequest(c, '剧本内容必须是文本')
+    try { updateEpisodeWithScriptHistory(id, updates); return success(c) } catch (e) { return badRequest(c, (e as Error).message) }
   }
 
   // Map snake_case to camelCase for drizzle
