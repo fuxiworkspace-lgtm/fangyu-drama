@@ -21,6 +21,18 @@ async function validateVideoPromptVoices(prompt: string | undefined, dramaId: nu
   resolveVoiceMentions(prompt, characters.map(c => ({ ...c, bound: characterIds.includes(c.id) })))
 }
 
+/** 补齐视频提示词中明确以 @ 引用的人物，确保参考图片可按角色名映射。 */
+export function mergeMentionedCharacterIds(prompt: string | undefined, characterIds: number[], characters: { id: number; name: string }[]): number[] {
+  const result = new Set(characterIds)
+  const names = [...characters].filter(c => c.name).sort((a, b) => b.name.length - a.name.length)
+  for (const match of (prompt || '').matchAll(/@([^\s@#]+)/g)) {
+    const token = match[1].replace(/^图片\d+/, '')
+    const character = names.find(c => token.startsWith(c.name))
+    if (character) result.add(character.id)
+  }
+  return [...result]
+}
+
 async function syncStoryboardCharacters(storyboardId: number, characterIds: number[]) {
   await db.delete(schema.storyboardCharacters)
     .where(eq(schema.storyboardCharacters.storyboardId, storyboardId))
@@ -282,7 +294,10 @@ const saveStoryboards = createTool({
     })
     // Reject placeholder calls and invalid bindings before modifying existing storyboards.
     if (!storyboards.length) throw new Error('没有可保存的分镜，请根据剧本生成具体画面描述')
+    const projectCharacters = await db.select({ id: schema.characters.id, name: schema.characters.name }).from(schema.characters)
+      .where(and(eq(schema.characters.dramaId, dramaId), isNull(schema.characters.deletedAt)))
     for (const sb of storyboards) {
+      sb.character_ids = mergeMentionedCharacterIds(sb.video_prompt, sb.character_ids || [], projectCharacters)
       const description = (sb.description || '').trim()
       if (description.length < 12 || /^(测试|test|示例|placeholder)[\s\w\-]*$/i.test(description)) {
         throw new Error('分镜画面描述不完整或为测试内容，请根据剧本重新生成，勿使用占位文字')
@@ -367,6 +382,8 @@ const saveStoryboards = createTool({
       count: storyboards.length,
       totalDuration,
     })
+    // 将成功保存关联到当前请求，避免已有旧分镜时误报成功。
+    context?.requestContext?.set('storyboardSavedCount', Number(context.requestContext.get('storyboardSavedCount') || 0) + storyboards.length)
     return { message: `Saved ${storyboards.length} storyboards`, count: storyboards.length, total_duration: totalDuration }
   },
 })

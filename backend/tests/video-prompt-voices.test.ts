@@ -13,7 +13,7 @@ process.env.WORKSPACE_PATH = path.join(root, 'workspace')
 process.env.MYSQL_AUTO_IMPORT = 'false'
 await fs.cp(new URL('../workspace/', import.meta.url), process.env.WORKSPACE_PATH, { recursive: true })
 const { db, schema } = await import('../src/db/index.ts')
-const { storyboardTools } = await import('../src/agents/tools/storyboard-tools.ts')
+const { storyboardTools, mergeMentionedCharacterIds } = await import('../src/agents/tools/storyboard-tools.ts')
 const { buildAgentRequestContext } = await import('../src/agents/context.ts')
 const { agentRegistry } = await import('../src/agents/index.ts')
 const { resolveStoryboardVoiceReferences } = await import('../src/services/character-voice-references.ts')
@@ -38,6 +38,12 @@ for (const c of [speaker, silent, noVoice, deleted]) db.insert(schema.storyboard
 const requestContext = buildAgentRequestContext({ dramaId: drama.id, episodeId: ep.id })
 const call = (name: keyof typeof storyboardTools, input: any) => (storyboardTools[name].execute as any)(input, { requestContext })
 const row = () => db.select().from(schema.storyboards).where(eq(schema.storyboards.id, sb.id)).get()!
+
+test('explicit character image references are bound, with longest-name matching', () => {
+  const chars = [{id:1,name:'小雨'}, {id:2,name:'小雨姐姐'}, {id:3,name:'陈默'}]
+  assert.deepEqual(mergeMentionedCharacterIds('@小雨姐姐看向@图片2陈默', [1], chars), [1,2,3])
+  assert.deepEqual(mergeMentionedCharacterIds('@场景，人物站在窗边', [1], chars), [1])
+})
 
 test('prompt context exposes exact voice tokens and scopes each shot to bound, live characters', async () => {
   const context = await call('readStoryboardContext', {})
@@ -112,15 +118,18 @@ test('invented, unbound, removed and missing voice references cannot replace a s
 })
 
 test('initial breakdown validates voices before replacement and persists valid bindings', async () => {
+  assert.equal(requestContext.get('storyboardSavedCount'), undefined)
   const before = row().videoPrompt
   await assert.rejects(call('saveStoryboards', { replace_existing: true, storyboards: [
-    { shot_number: 1, character_ids: [speaker.id], video_prompt: '#虚构角色' },
+    { shot_number: 1, character_ids: [speaker.id], description: '林小雨站在窗前，转身向来人挥手问好。', video_prompt: '#虚构角色' },
   ] }), /音色/)
   assert.equal(row().videoPrompt, before)
+  assert.equal(requestContext.get('storyboardSavedCount'), undefined)
   await call('saveStoryboards', { storyboards: [
-    { shot_number: 2, character_ids: [speaker.id], description: '林小雨说：「再见。」', video_prompt: '0-3秒：@林小雨挥手，#林小雨说：「再见。」' },
-    { shot_number: 3, character_ids: [noVoice.id], description: '小白走路，无对白。', video_prompt: '@小白走路。' },
+    { shot_number: 2, character_ids: [speaker.id], description: '林小雨站在窗前，转身挥手说：「再见。」', video_prompt: '0-3秒：@林小雨挥手，#林小雨说：「再见。」' },
+    { shot_number: 3, character_ids: [noVoice.id], description: '小白从门口缓缓走到窗边，没有对白。', video_prompt: '@小白走路。' },
   ] })
+  assert.equal(requestContext.get('storyboardSavedCount'), 2)
   const shots = db.select().from(schema.storyboards).where(eq(schema.storyboards.episodeId, ep.id)).all()
   const second = shots.find(s => s.storyboardNumber === 2)!
   assert.deepEqual((await resolveStoryboardVoiceReferences(second.videoPrompt!, second.id, [])).audioUrls, [speaker.voiceAudioUrl])

@@ -250,15 +250,16 @@
                       <button class="btn btn-sm" type="button" :title="t('episode.asset.uploadCharImage')" :disabled="isUploading(m)" @click.stop="uploadMaterial(m)">
                         <span v-if="isUploading(m)" class="ring-spinner sm"></span>
                         <svg v-else width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-                        {{ t('episode.asset.upload') }}
+                        {{ t('episode.asset.uploadReference') }}
                       </button>
                     </div>
+                    <CharacterReferenceImages :character="m" :busy="isUploading(m)" @remove="removeCharacterReference(m, $event)" />
                   </div>
                   <div class="asset-final-prompt" :title="m.finalPrompt || ''">
                     <span class="afp-label">{{ t('episode.asset.finalPromptTurnaround') }}</span>
                     <span :class="['afp-text', !m.finalPrompt && 'dim']">{{ m.finalPrompt || t('episode.asset.finalPromptAutoTurnaround') }}</span>
                   </div>
-                  <CharacterReference :character="m" @updated="load" />
+
                   <CharacterVoice :character="m" @updated="updateCharacterVoice" />
                 </div>
               </article>
@@ -569,7 +570,8 @@
 import { toast } from 'vue-sonner'
 import { toastError } from '~/composables/useToast'
 import { useI18n } from 'vue-i18n'
-import { dramaAPI, episodeAPI, characterAPI, sceneAPI, propAPI, uploadAPI } from '~/composables/useApi'
+import { dramaAPI, episodeAPI, characterAPI, sceneAPI, propAPI, uploadAPI, taskAPI } from '~/composables/useApi'
+import { characterReferencePaths } from '~/composables/characterReferences'
 import BaseSelect from '~/components/BaseSelect.vue'
 
 const { t, locale } = useI18n()
@@ -765,11 +767,12 @@ async function generateMaterial(m) {
   if (pendingMaterials.value.has(key)) return
   pendingMaterials.value = new Set(pendingMaterials.value).add(key)
   try {
-    if (m.kindKey === 'character') await characterAPI.generateImage(m.id, epId)
+    let generation
+    if (m.kindKey === 'character') generation = await characterAPI.generateImage(m.id, epId)
     else if (m.kindKey === 'scene') await sceneAPI.generateImage(m.id, epId)
     else await propAPI.generateImage(m.id, epId)
     toast.success(t('detail.mat.generating', { kind: m.kind, name: m.name }))
-    pollMaterial(m)
+    pollMaterial(m, generation?.image_generation_id)
   } catch (e) {
     pendingMaterials.value = new Set([...pendingMaterials.value].filter(k => k !== key))
     toastError(e)
@@ -777,10 +780,17 @@ async function generateMaterial(m) {
 }
 
 // 生图为异步任务：轮询重新加载 drama，直到该素材 imageUrl 出现
-async function pollMaterial(m) {
+async function pollMaterial(m, taskId) {
   const key = pendingKey(m)
   for (let i = 0; i < 40; i++) {
     await sleep(2500)
+    if (taskId) {
+      try {
+        const task = await taskAPI.get(taskId)
+        if (task.status === 'failed') { pendingMaterials.value = new Set([...pendingMaterials.value].filter(k => k !== key)); toast.error(task.error_msg || task.errorMsg || '角色图片生成失败'); return }
+        if (task.status !== 'completed') continue
+      } catch (e) { pendingMaterials.value = new Set([...pendingMaterials.value].filter(k => k !== key)); toastError(e); return }
+    }
     await load()
     const d = drama.value
     const list = m.kindKey === 'character' ? d?.characters : m.kindKey === 'scene' ? d?.scenes : d?.props
@@ -801,19 +811,39 @@ function switchToAssets() {
 /* ===== 素材图片手动上传（角色形象 / 场景图 / 道具图） ===== */
 const uploadingMaterials = ref(new Set())
 function isUploading(m) { return uploadingMaterials.value.has(pendingKey(m)) }
+async function removeCharacterReference(m, path) {
+  const key = pendingKey(m)
+  if (uploadingMaterials.value.has(key)) return
+  uploadingMaterials.value = new Set(uploadingMaterials.value).add(key)
+  try { await characterAPI.updateReferences(m.id, 'remove', [path]); await load(); toast.success(t('episode.asset.referenceRemoved')) } catch (e) { toastError(e) }
+  finally { uploadingMaterials.value = new Set([...uploadingMaterials.value].filter(k => k !== key)) }
+}
 
 function uploadMaterial(m) {
   const key = pendingKey(m)
   if (uploadingMaterials.value.has(key)) return
   const input = document.createElement('input')
   input.type = 'file'
+  input.multiple = m.kindKey === 'character'
   input.accept = 'image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp'
   input.onchange = async () => {
-    const file = input.files?.[0]
-    if (!file) return
+    const files = Array.from(input.files || [])
+    if (!files.length) return
+    if (m.kindKey === 'character') {
+      const remaining = Math.max(0, 6 - characterReferencePaths(m).length)
+      if (files.length > remaining) { toast.warning(t('episode.asset.referenceLimit', { count: remaining })); return }
+    }
     uploadingMaterials.value = new Set(uploadingMaterials.value).add(key)
     try {
-      const res = await uploadAPI.image(file)
+      if (m.kindKey === 'character') {
+        const paths = []
+        for (const file of files) paths.push((await uploadAPI.image(file)).path)
+        await characterAPI.updateReferences(m.id, 'add', paths)
+        toast.success(t('episode.asset.referenceUploaded'))
+        await load()
+        return
+      }
+      const res = await uploadAPI.image(files[0])
       // 与生图回写保持一致：存相对路径（static/...），展示时补前导斜杠
       const payload = { image_url: res.path, local_path: res.path }
       if (m.kindKey === 'character') await characterAPI.update(m.id, payload)

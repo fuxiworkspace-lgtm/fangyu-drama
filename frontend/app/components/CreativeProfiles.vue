@@ -4,7 +4,7 @@
       <div class="profiles-heading"><strong>创作角色</strong><button class="btn btn-sm" @click="createProfile">＋ 新建</button></div>
       <button :class="['profile-item', { active: !selectedId }]" @click="selectProfile(null)">默认角色</button>
       <button v-for="profile in profiles" :key="profile.id" :class="['profile-item', { active: selectedId === profile.id }]" @click="selectProfile(profile.id)">{{ profile.name }}</button>
-      <p class="hint">每个角色包含一套独立的编剧、资产提取、分镜和提示词配置。</p>
+      <p class="hint">这里用于编辑角色，点击角色不会启用。请在项目页面顶部的「创作角色」中选择，选择后对该项目的后续生成生效。</p>
     </aside>
     <div v-if="!selectedId" class="profiles-editor default-editor">
       <details class="editor-card default-guide"><summary><strong>默认角色说明书</strong><span class="hint"> · 四个模块共用的创作方向</span></summary><div class="guide-grid"><label v-for="field in guideFields" :key="field.key" class="field"><span class="field-label">{{ field.label }}</span><textarea v-model="defaultGuide[field.key]" class="textarea" rows="2" :placeholder="field.placeholder" maxlength="4000" /></label></div><button class="btn btn-primary save-button" :disabled="saving" @click="saveDefaultGuide">保存说明书</button></details>

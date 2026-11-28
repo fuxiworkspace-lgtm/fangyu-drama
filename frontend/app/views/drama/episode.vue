@@ -356,15 +356,16 @@
                       <button class="btn btn-sm" :title="t('episode.asset.uploadCharImage')" :disabled="isUploadingAsset('character', c.id)" @click.stop="uploadAssetImage('character', c.id)">
                         <Loader2 v-if="isUploadingAsset('character', c.id)" :size="11" class="animate-spin" />
                         <svg v-else width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-                        {{ t('episode.asset.upload') }}
+                        {{ t('episode.asset.uploadReference') }}
                       </button>
                     </div>
+                    <CharacterReferenceImages :character="c" :busy="isUploadingAsset('character', c.id)" @remove="removeCharacterReference(c.id, $event)" />
                   </div>
                   <div class="asset-final-prompt" :title="c.final_prompt || c.finalPrompt || ''">
                     <span class="afp-label">{{ t('episode.asset.finalPromptTurnaround') }}</span>
                     <span :class="['afp-text', !(c.final_prompt || c.finalPrompt) && 'dim']">{{ c.final_prompt || c.finalPrompt || t('episode.asset.finalPromptAutoTurnaround') }}</span>
                   </div>
-                  <CharacterReference :character="c" @updated="refresh" />
+
                   <CharacterVoice :character="c" @updated="updateCharacterVoice" />
                 </div>
               </article>
@@ -1463,6 +1464,7 @@ import {
   Plus, X, ListTodo, CircleHelp,
 } from 'lucide-vue-next'
 import { api, dramaAPI, episodeAPI, storyboardAPI, characterAPI, sceneAPI, propAPI, taskAPI, mergeAPI, aiConfigAPI, uploadAPI } from '~/composables/useApi'
+import { characterReferencePaths } from '~/composables/characterReferences'
 import { startTour, autoTour } from '~/composables/useTour'
 import { useAgent } from '~/composables/useAgent'
 import { resolveTextModelSelection } from '~/utils/text-model-selection'
@@ -2892,7 +2894,7 @@ function pollVideoPromptBatch(attempts = 240) {
   }
   setTimeout(() => tick(attempts), 2500)
 }
-function doBreakdown() {
+async function doBreakdown() {
   const charList = chars.value.length
     ? chars.value.map(c => `${c.name}(ID:${c.id})`).join('、')
     : '（当前集还没有角色）'
@@ -2902,7 +2904,7 @@ function doBreakdown() {
   const propList = propItems.value.length
     ? propItems.value.map(p => `${p.name}(ID:${p.id})`).join('、')
     : '（当前集还没有道具）'
-  runAgent('storyboard_breaker', `请基于当前集剧本拆分分镜，并为每个分镜段落同时生成 video_prompt（视频生成提示词）。
+  await runAgent('storyboard_breaker', `请基于当前集剧本拆分分镜，并为每个分镜段落同时生成 video_prompt（视频生成提示词）。
 本次视频模型：${effectiveVideoModelLabel.value}，请按该模型的特性与时长限制生成 video_prompt。
 
 当前集已有角色：${charList}
@@ -2914,6 +2916,7 @@ function doBreakdown() {
 - 每个镜头尽量匹配上述已有场景填写 scene_id（ID 必须来自上述列表），不要凭空创造新场景
 - 每个镜头出现关键道具（被使用、交接、特写或在画面中明显可见）时，从上述当前集已有道具中绑定 prop_ids（ID 必须来自上述列表）；没有道具出现可传空数组
 - 只有纯环境空镜头才可以不绑定角色`, dramaId, epId.value, data => openVersions('storyboard', data.draft_id), chatModelOverride(), chatConfigId(), true)
+  await refresh()
 }
 
 /** 拆分完成后刷新并自动补齐缺失的视频提示词（兜住 Agent 漏写/截断） */
@@ -2982,22 +2985,33 @@ async function genCharImg(id) {
         await ensureAssetPrompt('character', id)
       } catch {} // 提示词生成失败不阻断：后端生图前会再兜底生成或回退本地拼接
     }
-    await characterAPI.generateImage(id, epId.value, bareModelName(imageModel.value) || undefined, ownerConfigId(imageModelOptions.value, imageModel.value), chatModelOverride(), chatConfigId())
+    const result = await characterAPI.generateImage(id, epId.value, bareModelName(imageModel.value) || undefined, ownerConfigId(imageModelOptions.value, imageModel.value), chatModelOverride(), chatConfigId())
     toast.success(t('episode.image.generatingChar'))
     await refresh()
-    watchAsyncResult(() => {
-      const char = chars.value.find(c => c.id === id)
-      const done = !!(char?.image_url || char?.imageUrl)
-      if (done) pendingCharImageIds.value = pendingCharImageIds.value.filter(item => item !== id)
-      return done
-    }, 24, 2500, () => {
-      // 轮询 60s 仍未完成：清掉 pending 避免「一直显示生成中」（#136）
-      pendingCharImageIds.value = pendingCharImageIds.value.filter(item => item !== id)
-    })
+    void pollCharacterImage(id, result.image_generation_id)
   } catch (e) {
     pendingCharImageIds.value = pendingCharImageIds.value.filter(item => item !== id)
     toastError(e)
   }
+}
+async function pollCharacterImage(id, taskId) {
+  try {
+    for (let i = 0; i < 120; i++) {
+      await sleep(2500)
+      const task = await taskAPI.get(taskId)
+      if (task.status === 'completed') { await refresh(); return }
+      if (task.status === 'failed') { toast.error(task.error_msg || task.errorMsg || '角色图片生成失败'); return }
+    }
+    toast.info(t('detail.mat.genTimeout', { kind: t('common.role'), name: '' }))
+  } catch (e) { toastError(e) }
+  finally { pendingCharImageIds.value = pendingCharImageIds.value.filter(item => item !== id) }
+}
+async function removeCharacterReference(id, path) {
+  const key = `character:${id}`
+  if (uploadingAssetKeys.value.includes(key)) return
+  uploadingAssetKeys.value.push(key)
+  try { await characterAPI.updateReferences(id, 'remove', [path]); await refresh(); toast.success(t('episode.asset.referenceRemoved')) } catch (e) { toastError(e) }
+  finally { uploadingAssetKeys.value = uploadingAssetKeys.value.filter(k => k !== key) }
 }
 function batchCharImages() {
   const ids = visualChars.value.filter(c => !(c.image_url || c.imageUrl)).map(c => c.id)
@@ -3383,6 +3397,7 @@ const assetUploadLabelMap = computed(() => ({
 const uploadingAssetKeys = ref([])
 function isUploadingAsset(kind, id) { return uploadingAssetKeys.value.includes(`${kind}:${id}`) }
 function uploadAssetImage(kind, id) {
+  if (kind === 'character') { uploadCharacterReferences(id); return }
   pickFile('image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp', async (file) => {
     const key = `${kind}:${id}`
     if (!uploadingAssetKeys.value.includes(key)) uploadingAssetKeys.value.push(key)
@@ -3401,6 +3416,27 @@ function uploadAssetImage(kind, id) {
       uploadingAssetKeys.value = uploadingAssetKeys.value.filter(k => k !== key)
     }
   })
+}
+function uploadCharacterReferences(id) {
+  const key = `character:${id}`
+  if (uploadingAssetKeys.value.includes(key)) return
+  const input = document.createElement('input')
+  input.type = 'file'; input.multiple = true; input.accept = 'image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp'
+  input.onchange = async () => {
+    const files = Array.from(input.files || [])
+    if (!files.length) return
+    const remaining = Math.max(0, 6 - characterReferencePaths(chars.value.find(c => c.id === id)).length)
+    if (files.length > remaining) { toast.warning(t('episode.asset.referenceLimit', { count: remaining })); return }
+    uploadingAssetKeys.value.push(key)
+    try {
+      const paths = []
+      for (const file of files) paths.push((await uploadAPI.image(file)).path)
+      await characterAPI.updateReferences(id, 'add', paths)
+      await refresh(); toast.success(t('episode.asset.referenceUploaded'))
+    } catch (e) { toastError(e) }
+    finally { uploadingAssetKeys.value = uploadingAssetKeys.value.filter(k => k !== key) }
+  }
+  input.click()
 }
 
 async function genVid(sb, opts = {}) {

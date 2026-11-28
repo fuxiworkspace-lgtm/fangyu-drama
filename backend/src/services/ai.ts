@@ -16,6 +16,10 @@ export interface AIConfig {
   model: string
   /** 采样温度，null 表示不设置（跟随服务商默认）。存于 ai_service_configs.settings JSON */
   temperature?: number | null
+  videoPreset?: string
+}
+export function parseVideoPreset(settingsRaw: string | null | undefined): string {
+  try { const value = JSON.parse(settingsRaw || '{}').video_preset; return typeof value === 'string' ? value : '' } catch { return '' }
 }
 
 /** 从 settings JSON 解析 temperature；非法值一律视为未设置 */
@@ -32,7 +36,7 @@ export function parseConfigTemperature(settingsRaw: string | null | undefined): 
 export const officialProviders: Record<ServiceType, readonly string[]> = {
   text: ['openai', 'gemini', 'volcengine'],
   image: ['openai', 'gemini', 'volcengine'],
-  video: ['volcengine', 'minimax', 'aliyun'],
+  video: ['volcengine', 'minimax', 'aliyun', 'video_inputs'],
 }
 
 export function isOfficialProvider(serviceType?: string | null, provider?: string | null): boolean {
@@ -94,6 +98,7 @@ export async function getActiveConfig(serviceType: ServiceType): Promise<AIConfi
     apiKey: active.apiKey,
     model: models[0] || '',
     temperature: parseConfigTemperature(active.settings),
+    videoPreset: parseVideoPreset(active.settings),
   }
 }
 
@@ -148,5 +153,6 @@ export async function getConfigById(id: number): Promise<AIConfig | null> {
     apiKey: row.apiKey,
     model: models[0] || '',
     temperature: parseConfigTemperature(row.settings),
+    videoPreset: parseVideoPreset(row.settings),
   }
 }

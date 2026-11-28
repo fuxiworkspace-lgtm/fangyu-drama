@@ -69,6 +69,7 @@ export const characterAPI = {
   removeVoice: (id: number) => api.del<CharacterVoice>(`/characters/${id}/voice`),
   create: (data: any) => api.post('/characters', data),
   update: (id: number, data: any) => api.put(`/characters/${id}`, data),
+  updateReferences: (id: number, action: 'add' | 'remove', paths: string[]) => api.post(`/characters/${id}/reference-images`, { action, paths }),
   del: (id: number) => api.del(`/characters/${id}`),
   generatePrompt: (id: number, episodeId: number, force = false, textModel?: string, textConfigId?: number) => api.post(`/characters/${id}/generate-prompt`, { episode_id: episodeId, force, text_model: textModel || undefined, text_config_id: textConfigId || undefined }),
   generateImage: (id: number, episodeId: number, model?: string, configId?: number, textModel?: string, textConfigId?: number) => api.post(`/characters/${id}/generate-image`, { episode_id: episodeId, model: model || undefined, config_id: configId || undefined, text_model: textModel || undefined, text_config_id: textConfigId || undefined }),
@@ -143,6 +144,10 @@ export const aiConfigAPI = {
   update: (id: number, d: any) => api.put(`/ai-configs/${id}`, d),
   del: (id: number) => api.del(`/ai-configs/${id}`),
   test: (d: any) => api.post('/ai-configs/test', d),
+  history: () => api.get('/ai-configs/history'),
+  loadHistory: (id: number) => api.get(`/ai-configs/history/${id}/load`),
+  restoreHistory: (id: number) => api.post(`/ai-configs/history/${id}/restore`, {}),
+  deleteHistory: (id: number) => api.del(`/ai-configs/history/${id}`),
 }
 
 // lang 缺省/为 zh 时读写基础版（不带 query，保持原请求形态）

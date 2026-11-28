@@ -14,6 +14,7 @@ export interface AgentRequestContextValues {
   /** AI 内容语言；缺省时读全局设置（app_settings.content_language） */
   language?: ContentLanguage
   creativeProfile?: CreativeProfile
+  storyboardSavedCount?: number
   draftId?: number
   defaultGuide?: Record<string, string>
 }

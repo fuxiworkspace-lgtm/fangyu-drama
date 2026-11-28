@@ -79,6 +79,7 @@ export interface AIConfig {
   baseUrl: string
   apiKey: string
   model: string
+  videoPreset?: string
 }
 
 export interface ImageGenerationRecord {

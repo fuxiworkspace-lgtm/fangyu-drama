@@ -1,69 +1,94 @@
-import { test } from 'node:test'
+import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import http from 'node:http'
+import { Hono } from 'hono'
+import { eq } from 'drizzle-orm'
 import sharp from 'sharp'
 
-const tmp = mkdtempSync(path.join(os.tmpdir(), 'fangyu-character-card-'))
-process.env.SQLITE_PATH = path.join(tmp,'test.sqlite')
-process.env.HUOBAO_DATA_DIR = tmp
+const root = await fs.mkdtemp(path.join(os.tmpdir(), 'character-reference-'))
+process.env.SQLITE_PATH = path.join(root, 'test.sqlite')
+process.env.HUOBAO_DATA_DIR = root
+process.env.STORAGE_PATH = path.join(root, 'static')
 process.env.MYSQL_AUTO_IMPORT = 'false'
-const { sqlite } = await import('../src/db/index.js')
-const { default: upload } = await import('../src/routes/upload.js')
-const { default: characters } = await import('../src/routes/characters.js')
-const { characterReferenceImages } = await import('../src/services/character-reference.js')
-const { GeminiImageAdapter } = await import('../src/services/adapters/gemini-image.js')
-const { VolcEngineImageAdapter } = await import('../src/services/adapters/volcengine-image.js')
+const { db, schema } = await import('../src/db/index.ts')
+const { default: routes } = await import('../src/routes/characters.ts')
+const { GeminiImageAdapter } = await import('../src/services/adapters/gemini-image.ts')
+const app = new Hono().route('/characters', routes)
+let requests: { url: string, body: Buffer }[] = []
+const server = http.createServer((req, res) => {
+  const chunks: Buffer[] = []
+  req.on('data', c => chunks.push(c))
+  req.on('end', () => {
+    requests.push({ url: req.url || '', body: Buffer.concat(chunks) })
+    res.setHeader('content-type', 'application/json')
+    res.end(JSON.stringify({ data: [{ b64_json: image.toString('base64') }] }))
+  })
+})
+await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+const base = `http://127.0.0.1:${(server.address() as any).port}`
+const image = await sharp({ create: { width: 12, height: 12, channels: 3, background: '#ab7345' } }).png().toBuffer()
+await fs.mkdir(path.join(root, 'static/uploads'), { recursive: true })
+await fs.writeFile(path.join(root, 'static/uploads/portrait.png'), image)
 const ts = new Date().toISOString()
-sqlite.prepare('INSERT INTO dramas (id,title,created_at,updated_at) VALUES (1,?,?,?)').run('测试',ts,ts)
-sqlite.prepare('INSERT INTO episodes (id,drama_id,episode_number,title,created_at,updated_at) VALUES (1,1,1,?,?,?)').run('测试集',ts,ts)
-sqlite.prepare('INSERT INTO characters (id,drama_id,name,final_prompt,created_at,updated_at) VALUES (1,1,?,?,?,?)').run('小林','人物立绘',ts,ts)
-sqlite.prepare('INSERT INTO ai_service_configs (id,service_type,provider,name,base_url,api_key,model,is_active,created_at,updated_at) VALUES (1,?,?,?,?,?,?,1,?,?)').run('image','openai','测试','https://example.invalid','fake-key',JSON.stringify(['gpt-image-2']),ts,ts)
-const read = () => sqlite.prepare('SELECT image_url,local_path,reference_images FROM characters WHERE id=1').get() as any
-const update = (payload:any) => characters.request('/1',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(payload)})
-const start = () => characters.request('/1/generate-image',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({episode_id:1,config_id:1})})
+const config = db.insert(schema.aiServiceConfigs).values({serviceType:'image',provider:'openai',name:'mock',baseUrl:base,apiKey:'test',model:'["gpt-image-2"]',createdAt:ts,updatedAt:ts}).returning().get()
+const ep = db.insert(schema.episodes).values({dramaId:1,episodeNumber:1,title:'test',imageConfigId:config.id,createdAt:ts,updatedAt:ts}).returning().get()
+const char = db.insert(schema.characters).values({dramaId:1,name:'角色',finalPrompt:'角色图',imageUrl:'static/uploads/portrait.png',createdAt:ts,updatedAt:ts}).returning().get()
+async function call(url: string, method: string, body: unknown) { const r = await app.request(url, {method,headers:{'content-type':'application/json'},body:JSON.stringify(body)}); return {status:r.status, json:await r.json() as any} }
+async function wait(id: number) { for(let i=0;i<500;i++){ const row=db.select().from(schema.sysTask).where(eq(schema.sysTask.id,id)).get()!; if(['completed','failed'].includes(row.status || '')) return row; await new Promise(r=>setTimeout(r,10)) } throw Error('task timeout') }
+after(async () => { await new Promise<void>(r=>server.close(()=>r())); await fs.rm(root,{recursive:true,force:true}) })
 
-test('uploaded character card is passed to image editing and retained after generated image changes', async () => {
-  const png = await sharp({create:{width:30,height:40,channels:3,background:'#c2876b'}}).png().toBuffer()
-  const form = new FormData(); form.append('file',new File([new Uint8Array(png)],'card.png',{type:'image/png'}))
-  const response = await upload.request('/image',{method:'POST',body:form})
+test('uploaded photo goes to edits and survives result writeback', async () => {
+  const response = await call(`/characters/${char.id}/generate-image`,'POST',{episode_id:ep.id})
   assert.equal(response.status,200)
-  const card = (await response.json() as any).data.path
-  assert.equal((await update({image_url:card,local_path:card})).status,200)
-  assert.deepEqual(JSON.parse(read().reference_images),[card])
-  const received: any[] = []; const originalFetch = globalThis.fetch
-  globalThis.fetch = (async (url:any,init:any) => { received.push({url:String(url),body:init.body}); return new Response('{"error":"mock"}',{status:400}) }) as any
-  try {
-    const first = await start(); assert.equal(first.status,200,await first.clone().text())
-    for (let i=0;i<100&&received.length<1;i++) await new Promise(r=>setTimeout(r,10))
-    assert.match(received[0].url,/\/images\/edits$/)
-    assert.ok(received[0].body instanceof FormData)
-    assert.equal(received[0].body.getAll('image[]').length,1)
-    assert.match(received[0].body.get('prompt'),/参考所附人物卡/)
-    sqlite.prepare("UPDATE characters SET image_url='static/images/generated.png' WHERE id=1").run()
-    assert.deepEqual(JSON.parse(read().reference_images),[card])
-    const second = await start(); assert.equal(second.status,200)
-    for (let i=0;i<100&&received.length<2;i++) await new Promise(r=>setTimeout(r,10))
-    assert.equal(received[1].body.getAll('image[]').length,1)
-    assert.equal((await update({reference_images:[]})).status,200)
-    const removed = read(); assert.deepEqual(characterReferenceImages({referenceImages:removed.reference_images,localPath:removed.local_path,imageUrl:removed.image_url}),[])
-  } finally { globalThis.fetch = originalFetch }
+  const task=await wait(response.json.data.image_generation_id)
+  assert.equal(task.status,'completed',task.errorMsg || '')
+  assert.equal(requests[0].url,'/v1/images/edits')
+  assert.match(requests[0].body.toString('latin1'),/name="image\[\]"/)
+  assert.match(task.prompt || '',/参考照片作为人物身份依据/)
+  const saved=db.select().from(schema.characters).where(eq(schema.characters.id,char.id)).get()!
+  assert.deepEqual(JSON.parse(saved.referenceImages!),['static/uploads/portrait.png'])
+  assert.notEqual(saved.imageUrl,'static/uploads/portrait.png')
+  const second=await call(`/characters/${char.id}/generate-image`,'POST',{episode_id:ep.id})
+  assert.equal((await wait(second.json.data.image_generation_id)).status,'completed')
+  assert.equal(requests[1].url,'/v1/images/edits')
 })
-
-test('old uploads remain usable; invalid explicit reference is rejected', async () => {
-  assert.deepEqual(characterReferenceImages({localPath:'static/uploads/old.png',imageUrl:'static/images/result.png'}),['static/uploads/old.png'])
-  assert.deepEqual(characterReferenceImages({imageUrl:'static/images/generated.png'}),[])
-  assert.equal((await update({reference_images:['../../secret']})).status,400)
+test('missing reference fails rather than generating without it', async () => {
+  await call(`/characters/${char.id}`,'PUT',{reference_images:['static/uploads/missing.png']})
+  const response=await call(`/characters/${char.id}/generate-image`,'POST',{episode_id:ep.id})
+  const task=await wait(response.json.data.image_generation_id)
+  assert.equal(task.status,'failed')
+  assert.match(task.errorMsg || '',/参考图片读取失败/)
+  assert.equal(requests.length,2)
 })
-
-test('Gemini and Volcengine adapters actually include supplied reference images', () => {
-  const data = 'data:image/png;base64,YWJj'
-  const config:any = { model:'gemini-3-pro-image',baseUrl:'https://generativelanguage.googleapis.com',apiKey:'fake' }
-  const record:any = { prompt:'生成角色',referenceImages:JSON.stringify([data]) }
-  const google = new GeminiImageAdapter().buildGenerateRequest(config,record)
-  assert.match(google.url,/generateContent/)
-  assert.ok((google.body as any).contents[0].parts.some((p:any)=>p.inline_data?.data === 'YWJj'))
-  const volc = new VolcEngineImageAdapter().buildGenerateRequest({...config,model:'seedream'},record)
-  assert.equal((volc.body as any).image,data)
+test('clearing reference opts out of old-upload fallback', async () => {
+  await call(`/characters/${char.id}`,'PUT',{reference_images:[],image_url:'static/uploads/portrait.png'})
+  const response=await call(`/characters/${char.id}/generate-image`,'POST',{episode_id:ep.id})
+  assert.equal((await wait(response.json.data.image_generation_id)).status,'completed')
+  assert.equal(requests[2].url,'/v1/images/generations')
+})
+test('official Gemini uses image-capable request with references', () => {
+  const adapter=new GeminiImageAdapter()
+  const r=adapter.buildGenerateRequest({provider:'gemini',baseUrl:'https://generativelanguage.googleapis.com',apiKey:'test',model:'gemini-3-pro-image'} as any,{model:'gemini-3-pro-image',prompt:'test',referenceImages:JSON.stringify([`data:image/png;base64,${image.toString('base64')}`])} as any)
+  assert.match(r.url,/generateContent/)
+  assert.ok((r.body as any).contents[0].parts[0].inline_data.data)
+})
+test('six references are preserved, sent together, capped, and removable individually', async () => {
+  const paths = Array.from({length: 6}, (_, i) => `static/uploads/photo-${i}.png`)
+  for (const p of paths) await fs.writeFile(path.join(root, p), image)
+  const added = await call(`/characters/${char.id}/reference-images`, 'POST', {action:'add', paths})
+  assert.equal(added.status, 200)
+  assert.deepEqual(added.json.data.reference_images, paths)
+  const generated = await call(`/characters/${char.id}/generate-image`, 'POST', {episode_id:ep.id})
+  assert.equal((await wait(generated.json.data.image_generation_id)).status, 'completed')
+  assert.equal(requests[3].url, '/v1/images/edits')
+  assert.equal((requests[3].body.toString('latin1').match(/name="image\[\]"/g) || []).length, 6)
+  const extra = await call(`/characters/${char.id}/reference-images`, 'POST', {action:'add', paths:['static/uploads/extra.png']})
+  assert.equal(extra.status,400)
+  const removed = await call(`/characters/${char.id}/reference-images`, 'POST', {action:'remove', paths:[paths[2]]})
+  assert.deepEqual(removed.json.data.reference_images, paths.filter(p => p !== paths[2]))
+  const saved = db.select().from(schema.characters).where(eq(schema.characters.id,char.id)).get()!
+  assert.deepEqual(JSON.parse(saved.referenceImages!), paths.filter(p => p !== paths[2]))
 })

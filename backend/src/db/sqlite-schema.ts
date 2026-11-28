@@ -176,6 +176,12 @@ export const sqliteSchemaStatements = [
     updated_at TEXT NOT NULL
   )`,
 
+  `CREATE TABLE IF NOT EXISTS ai_config_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    snapshot TEXT NOT NULL,
+    saved_at TEXT NOT NULL
+  )`,
+
   `CREATE TABLE IF NOT EXISTS ai_service_providers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,

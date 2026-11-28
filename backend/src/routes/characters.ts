@@ -1,3 +1,4 @@
+import { characterReferenceImages } from '../services/character-reference.js'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { and, eq, isNull } from 'drizzle-orm'
@@ -9,7 +10,6 @@ import { getAbsolutePath } from '../utils/storage.js'
 import { toSnakeCase } from '../utils/transform.js'
 import { generateImage } from '../services/generation.js'
 import { getDramaStylePrompt } from '../services/style-preset.js'
-import { characterReferenceImages } from '../services/character-reference.js'
 import { ensureCharacterFinalPrompt } from '../services/final-prompt.js'
 import { logTaskError, logTaskStart, logTaskSuccess } from '../utils/task-logger.js'
 
@@ -146,10 +146,11 @@ app.put('/:id', async (c) => {
     if (snakeKey in body) updates[key] = body[snakeKey]
     else if (key in body) updates[key] = body[key]
   }
-  if (body.reference_images !== undefined) {
-    if (!Array.isArray(body.reference_images) || body.reference_images.length > 5 || body.reference_images.some((v: unknown) => typeof v !== 'string' || !/^\/?static\/uploads\/[a-zA-Z0-9._/-]+$/.test(v) || v.includes('..'))) return badRequest(c, '人物参考图无效，请重新上传')
-    updates.referenceImages = JSON.stringify([...new Set(body.reference_images)])
-  } else if (typeof body.image_url === 'string' && body.image_url === body.local_path && /^\/?static\/uploads\//.test(body.image_url)) {
+  // 手动上传的照片独立保存为参考图；生成结果回写 image_url 时不覆盖它。
+  if ('reference_images' in body) {
+    if (!Array.isArray(body.reference_images) || body.reference_images.length > 6 || body.reference_images.some((v: unknown) => typeof v !== 'string' || !/^\/?static\/uploads\/[^/\\]+$/.test(v) || v.includes('..'))) return badRequest(c, '参考图地址无效或超过 6 张')
+    updates.referenceImages = JSON.stringify(body.reference_images)
+  } else if (typeof body.image_url === 'string' && /^\/?static\/uploads\//.test(body.image_url)) {
     updates.referenceImages = JSON.stringify([body.image_url])
   }
   // 手动编辑最终提示词时以传入值为准；未传入则保留原值（修改信息时不再自动置空）
@@ -158,6 +159,28 @@ app.put('/:id', async (c) => {
   await db.update(schema.characters).set(updates).where(eq(schema.characters.id, id))
   return success(c)
 })
+
+// 单次操作添加或移除参考图，避免多个页面同时操作时覆盖其他参考图。
+app.post('/:id/reference-images', async c => {
+  const id = Number(c.req.param('id'))
+  const body = await c.req.json()
+  const char = db.select().from(schema.characters).where(and(eq(schema.characters.id, id), isNull(schema.characters.deletedAt))).get()
+  if (!char) return notFound(c, '角色不存在')
+  const paths = body.paths
+  if (!Array.isArray(paths) || !paths.length || paths.some((v: unknown) => typeof v !== 'string' || !/^\/?static\/uploads\/[^/\\]+$/.test(v) || v.includes('..'))) return badRequest(c, '参考图地址无效')
+  if (!['add', 'remove'].includes(body.action)) return badRequest(c, '操作无效')
+  const existing = characterReferenceImages(char)
+  const refs = body.action === 'add' ? [...new Set([...existing, ...paths])] : existing.filter(p => !paths.includes(p))
+  if (refs.length > 6) return badRequest(c, '每个角色最多可绑定 6 张参考图')
+  const updates: Record<string, any> = { referenceImages: JSON.stringify(refs), updatedAt: now() }
+  if (body.action === 'add' && !char.imageUrl) { updates.imageUrl = paths[0]; updates.localPath = paths[0] }
+  db.update(schema.characters).set(updates).where(eq(schema.characters.id, id)).run()
+  return success(c, { reference_images: refs })
+})
+
+function withReferenceIdentity(prompt: string, refs: string[]) {
+  return refs.length ? `以提供的参考所附人物卡，参考照片作为人物身份依据，优先保持同一人的脸型、五官、发型、年龄特征和肤色；文字中与照片冲突的外貌描述以照片为准。保持人物可辨认，并依据下述要求制作角色设定图。\n\n${prompt}` : prompt
+}
 
 // DELETE /characters/:id
 app.delete('/:id', async (c) => {
@@ -179,12 +202,12 @@ app.post('/:id/generate-image', async (c) => {
 
   const stylePrompt = await getDramaStylePrompt(char.dramaId)
   const finalPrompt = await ensureCharacterFinalPrompt(char, ep.id, false, { model: body.text_model, configId: body.text_config_id ?? undefined })
-  const prompt = finalPrompt || characterImagePrompt(char, stylePrompt)
+  const references = characterReferenceImages(char)
+  const prompt = withReferenceIdentity(finalPrompt || characterImagePrompt(char, stylePrompt), references)
   try {
     logTaskStart('CharacterImage', 'generate', { characterId: id, episodeId: ep.id, dramaId: char.dramaId })
-    const referenceImages = characterReferenceImages(char)
-    const referencePrompt = referenceImages.length ? `${prompt}\n\n请参考所附人物卡，保持人物面部特征、发型和主要辨识特征一致，并结合文字与项目风格生成角色形象。` : prompt
-    const genId = await generateImage({ characterId: id, dramaId: char.dramaId, prompt: referencePrompt, referenceImages, model: body.model, size: CHARACTER_IMAGE_SIZE, configId: body.config_id ?? ep.imageConfigId ?? undefined })
+    if (references.length && !char.referenceImages) await db.update(schema.characters).set({ referenceImages: JSON.stringify(references) }).where(eq(schema.characters.id, id))
+    const genId = await generateImage({ characterId: id, dramaId: char.dramaId, prompt, referenceImages: references, model: body.model, size: CHARACTER_IMAGE_SIZE, configId: body.config_id ?? ep.imageConfigId ?? undefined })
     logTaskSuccess('CharacterImage', 'generate', { characterId: id, generationId: genId })
     return success(c, { image_generation_id: genId })
   } catch (err: any) {
@@ -227,11 +250,11 @@ app.post('/batch-generate-images', async (c) => {
     const [char] = await db.select().from(schema.characters).where(eq(schema.characters.id, cid))
     if (!char) continue
     const finalPrompt = await ensureCharacterFinalPrompt(char, ep.id, false, { model: body.text_model, configId: body.text_config_id ?? undefined })
-    const prompt = finalPrompt || characterImagePrompt(char, stylePrompt)
+    const references = characterReferenceImages(char)
+    const prompt = withReferenceIdentity(finalPrompt || characterImagePrompt(char, stylePrompt), references)
     try {
-      const referenceImages = characterReferenceImages(char)
-      const referencePrompt = referenceImages.length ? `${prompt}\n\n请参考所附人物卡，保持人物面部特征、发型和主要辨识特征一致，并结合文字与项目风格生成角色形象。` : prompt
-      const genId = await generateImage({ characterId: cid, dramaId: char.dramaId, prompt: referencePrompt, referenceImages, model: body.model, size: CHARACTER_IMAGE_SIZE, configId: body.config_id ?? ep.imageConfigId ?? undefined })
+      if (references.length && !char.referenceImages) await db.update(schema.characters).set({ referenceImages: JSON.stringify(references) }).where(eq(schema.characters.id, cid))
+      const genId = await generateImage({ characterId: cid, dramaId: char.dramaId, prompt, referenceImages: references, model: body.model, size: CHARACTER_IMAGE_SIZE, configId: body.config_id ?? ep.imageConfigId ?? undefined })
       results.push(genId)
     } catch {}
   }

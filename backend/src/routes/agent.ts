@@ -5,12 +5,15 @@ import { Hono } from 'hono'
 import { validAgentTypes } from '../agents/index.js'
 import { buildAgentRequestContext } from '../agents/context.js'
 import { mastra } from '../mastra/index.js'
+import { runAgentRequest } from '../agents/run-agent.js'
 import { success, badRequest } from '../utils/response.js'
 import { logTaskError, logTaskPayload, logTaskProgress, logTaskStart, logTaskSuccess } from '../utils/task-logger.js'
 import { sqlite } from '../db/index.js'
 import { createDraft, finishDraft } from '../services/creative-versions.js'
 
 const app = new Hono()
+// 同一集的拆分会替换旧分镜；跨标签页也只能同时执行一个拆分请求。
+const activeStoryboardEpisodes = new Set<string>()
 
 // Mastra v1.17 的 ToolCallChunk / ToolResultChunk 结构：
 // { type: 'tool-call', payload: { toolCallId, toolName, args } }
@@ -59,6 +62,8 @@ app.post('/:type/chat', async (c) => {
     return badRequest(c, 'Agent 不存在')
   }
 
+  if (agentType === 'storyboard_breaker' && activeStoryboardEpisodes.has(String(Number(episode_id)))) return badRequest(c, '当前集已有分镜拆分任务正在运行，请等待完成，不要重复提交')
+
   const draftId = body.preview === true && ['script_rewriter', 'storyboard_breaker'].includes(agentType) ? createDraft(episode_id, agentType === 'script_rewriter' ? 'script' : 'storyboard') : undefined
   const requestContext = buildAgentRequestContext({
     episodeId: episode_id,
@@ -69,13 +74,20 @@ app.post('/:type/chat', async (c) => {
   })
 
   const startTime = performance.now()
+  const storyboardKey = String(Number(episode_id))
+  if (agentType === 'storyboard_breaker') {
+    if (activeStoryboardEpisodes.has(storyboardKey)) return badRequest(c, '当前集已有分镜拆分任务正在运行，请等待完成，不要重复提交')
+    activeStoryboardEpisodes.add(storyboardKey)
+  }
 
   try {
-    const result = await agent.generate(
-      [{ role: 'user', content: message }],
-      { maxSteps: 20, requestContext },
-    )
-    if (draftId && !finishDraft(draftId, (result as any).finishReason !== 'length')) return badRequest(c, '生成未完成或没有保存结果，正式内容未改变，请重试')
+    const result = await runAgentRequest(agent, agentType, message, requestContext)
+    if (draftId) {
+      if (!finishDraft(draftId, (result as any).finishReason !== 'length')) return badRequest(c, '生成未完成或没有保存结果，正式内容未改变，请重试')
+    } else if (agentType === 'storyboard_breaker') {
+      const count = sqlite.prepare('SELECT COUNT(*) AS n FROM storyboards WHERE episode_id = ? AND deleted_at IS NULL').get(episode_id) as { n: number }
+      if (!count.n || !Number(requestContext.get('storyboardSavedCount') || 0)) throw new Error('模型请求已结束，但本次没有保存任何分镜。请检查文本模型的工具调用能力后重试。')
+    }
 
     const elapsed = ((performance.now() - startTime) / 1000).toFixed(1)
     logTaskSuccess('Agent', agentType, { elapsedSeconds: elapsed })
@@ -112,6 +124,8 @@ app.post('/:type/chat', async (c) => {
     logTaskError('Agent', agentType, { elapsedSeconds: elapsed, error: err.message })
     console.error(err.stack || err)
     return badRequest(c, err.message || 'Agent 执行失败')
+  } finally {
+    if (agentType === 'storyboard_breaker') activeStoryboardEpisodes.delete(storyboardKey)
   }
 })
 

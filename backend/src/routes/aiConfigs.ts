@@ -1,13 +1,46 @@
 import { Hono } from 'hono'
 import { eq } from 'drizzle-orm'
-import { db, getInsertId, schema } from '../db/index.js'
+import { db, getInsertId, schema, sqlite } from '../db/index.js'
 import { success, notFound, created, badRequest, now } from '../utils/response.js'
 import { toSnakeCase } from '../utils/transform.js'
 import { joinProviderUrl } from '../services/adapters/url.js'
-import { isOfficialProvider, parseConfigTemperature } from '../services/ai.js'
+import { isOfficialProvider, parseConfigTemperature, parseVideoPreset } from '../services/ai.js'
 import { redactUrl, logTaskError, logTaskProgress, logTaskSuccess } from '../utils/task-logger.js'
 
 const app = new Hono()
+
+function saveHistory(row: any) {
+  sqlite.prepare('INSERT INTO ai_config_history (snapshot, saved_at) VALUES (?, ?)').run(JSON.stringify(row), now())
+}
+
+app.get('/history', (c) => {
+  const rows = sqlite.prepare('SELECT id, snapshot, saved_at FROM ai_config_history ORDER BY id DESC').all() as any[]
+  return success(c, rows.map(({ id, snapshot, saved_at }) => {
+    const row = JSON.parse(snapshot)
+    return { id, saved_at, service_type: row.serviceType, name: row.name, provider: row.provider, base_url: row.baseUrl, model: JSON.parse(row.model || '[]'), has_key: !!row.apiKey }
+  }))
+})
+
+app.get('/history/:id/load', (c) => {
+  const row = sqlite.prepare('SELECT snapshot FROM ai_config_history WHERE id = ?').get(Number(c.req.param('id'))) as any
+  if (!row) return notFound(c)
+  return success(c, withParsedFields(JSON.parse(row.snapshot)))
+})
+
+app.post('/history/:id/restore', (c) => {
+  const row = sqlite.prepare('SELECT snapshot FROM ai_config_history WHERE id = ?').get(Number(c.req.param('id'))) as any
+  if (!row) return notFound(c)
+  const s = JSON.parse(row.snapshot)
+  const ts = now()
+  sqlite.prepare(`INSERT INTO ai_service_configs (service_type, provider, name, base_url, api_key, model, endpoint, query_endpoint, priority, is_default, is_active, settings, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)`).run(s.serviceType, s.provider, s.name, s.baseUrl, s.apiKey, s.model, s.endpoint, s.queryEndpoint, s.priority, s.settings, ts, ts)
+  return success(c)
+})
+
+app.delete('/history/:id', (c) => {
+  sqlite.prepare('DELETE FROM ai_config_history WHERE id = ?').run(Number(c.req.param('id')))
+  return success(c)
+})
 
 /** 归一化 temperature 入参：null=未设置；合法值 0~2；非法抛错 */
 function normalizeTemperature(v: any): number | null {
@@ -23,6 +56,7 @@ function withParsedFields(r: any) {
     ...toSnakeCase(r),
     model: r.model ? JSON.parse(r.model) : [],
     temperature: parseConfigTemperature(r.settings),
+    video_preset: parseVideoPreset(r.settings),
   }
 }
 
@@ -45,6 +79,8 @@ function geminiHeaders(apiKey?: string, withJson = false) {
 function buildProbe(serviceType: string, provider: string, baseUrl: string, model?: string, apiKey?: string) {
   const p = provider.toLowerCase()
   const m = model || ''
+
+  if (p === 'video_inputs') return { method: 'GET', url: joinProviderUrl(baseUrl, '/v1', '/models'), headers: bearerHeaders(apiKey), body: undefined }
 
   if (p === 'gemini') {
     // 探针统一走 generateContent:文本运行时(AI SDK)走的就是它,官方与中转站都支持;
@@ -147,6 +183,9 @@ app.post('/', async (c) => {
     }
   }
 
+  if ('video_preset' in body && (typeof body.video_preset !== 'string' || body.video_preset.length > 100)) return badRequest(c, '视频 preset 格式无效')
+  const preset = String(body.video_preset || '').trim()
+  const configSettings = { ...(temperature !== null ? { temperature } : {}), ...(preset ? { video_preset: preset } : {}) }
   const res = await db.insert(schema.aiServiceConfigs).values({
     serviceType: body.service_type,
     provider: body.provider,
@@ -156,7 +195,7 @@ app.post('/', async (c) => {
     model: JSON.stringify(body.model || []),
     priority: body.priority || 0,
     isActive: true,
-    settings: temperature !== null ? JSON.stringify({ temperature }) : null,
+    settings: Object.keys(configSettings).length ? JSON.stringify(configSettings) : null,
     createdAt: ts,
     updatedAt: ts,
   })
@@ -195,7 +234,8 @@ app.post('/test', async (c) => {
       body: probe.body ? JSON.stringify(probe.body) : undefined,
     })
     const text = await resp.text()
-    const reachable = [200, 204, 400, 401, 403].includes(resp.status)
+    const isInputsVideo = body.provider === 'video_inputs'
+    const reachable = isInputsVideo ? resp.ok : [200, 204, 400, 401, 403].includes(resp.status)
     const payload = {
       ok: resp.ok,
       reachable,
@@ -203,7 +243,9 @@ app.post('/test', async (c) => {
       status_text: resp.statusText,
       method: probe.method,
       url: probeUrl,
-      message: reachable
+      message: isInputsVideo && resp.ok ? '模型列表接口和密钥已响应；请确认模型 ID 在列表内，且服务商支持 inputs 视频协议。此测试不会生成视频。'
+        : isInputsVideo && [401,403].includes(resp.status) ? '站点已响应，但密钥无效或没有权限。'
+        : reachable
         ? (resp.ok ? '端点可访问，认证与路径基本正常' : '端点已响应，请根据状态码判断认证或路径是否正确')
         : '端点未按预期响应，请检查 Base URL 和代理前缀',
       response_preview: text.slice(0, 240),
@@ -270,10 +312,10 @@ app.put('/:id', async (c) => {
   if ('model' in body) updates.model = JSON.stringify(body.model)
   if ('priority' in body) updates.priority = body.priority
   if ('is_active' in body) updates.isActive = body.is_active
-  if ('temperature' in body) {
+  if ('temperature' in body || 'video_preset' in body) {
     let temperature: number | null
     try {
-      temperature = normalizeTemperature(body.temperature)
+      temperature = 'temperature' in body ? normalizeTemperature(body.temperature) : parseConfigTemperature(existing.settings)
     } catch {
       return badRequest(c, 'temperature 须为 0 到 2 之间的数字')
     }
@@ -282,9 +324,19 @@ app.put('/:id', async (c) => {
     try { settings = existing.settings ? JSON.parse(existing.settings) : {} } catch { settings = {} }
     if (temperature === null) delete settings.temperature
     else settings.temperature = temperature
+    if ('video_preset' in body) {
+      if (typeof body.video_preset !== 'string' || body.video_preset.length > 100) return badRequest(c, '视频 preset 格式无效')
+      const preset = body.video_preset.trim()
+      if (preset) settings.video_preset = preset
+      else delete settings.video_preset
+    }
     updates.settings = Object.keys(settings).length ? JSON.stringify(settings) : null
   }
 
+  const oldModels = JSON.parse(existing.model || '[]') as string[]
+  const newModels = 'model' in body && Array.isArray(body.model) ? body.model : oldModels
+  const modelChanged = JSON.stringify([...oldModels].sort()) !== JSON.stringify([...newModels].sort())
+  if (['service_type', 'provider', 'name', 'base_url', 'api_key', 'temperature', 'video_preset'].some(key => key in body && JSON.stringify(body[key] ?? null) !== JSON.stringify(({ service_type: existing.serviceType, provider: existing.provider, name: existing.name, base_url: existing.baseUrl, api_key: existing.apiKey, temperature: parseConfigTemperature(existing.settings), video_preset: parseVideoPreset(existing.settings) } as any)[key] ?? null)) || modelChanged) saveHistory(existing)
   await db.update(schema.aiServiceConfigs).set(updates).where(eq(schema.aiServiceConfigs.id, id))
   return success(c)
 })
@@ -292,6 +344,8 @@ app.put('/:id', async (c) => {
 // DELETE /ai-configs/:id
 app.delete('/:id', async (c) => {
   const id = Number(c.req.param('id'))
+  const [existing] = await db.select().from(schema.aiServiceConfigs).where(eq(schema.aiServiceConfigs.id, id))
+  if (existing) saveHistory(existing)
   await db.delete(schema.aiServiceConfigs).where(eq(schema.aiServiceConfigs.id, id))
   return success(c)
 })

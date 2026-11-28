@@ -115,6 +115,7 @@
               <div v-for="c in cfgs" :key="c.id" class="hqm-row">
                 <span class="hqm-label">{{ serviceMeta[c.service_type]?.label }}</span>
                 <span class="hqm-provider">{{ c.name || c.provider }}</span>
+                <span class="config-sub mono">{{ c.base_url }}</span>
                 <span v-if="!c.is_active" class="tag">{{ t('settings.common.disabled') }}</span>
                 <button v-for="m in c.model" :key="m" type="button" :class="['cfg-model-chip', { 'is-default': isDefaultModel(c.service_type, c, m) }]" @click="setDefaultModel(c.service_type, c, m)">{{ m }} <span v-if="isDefaultModel(c.service_type, c, m)">· 默认</span></button>
                 <button class="btn btn-ghost btn-sm" @click="startEditCfg(c)">编辑</button>
@@ -491,6 +492,29 @@
           <span class="tag tag-accent ml-auto">{{ serviceMeta[cfgForm.service_type].label }}</span>
         </div>
         <div class="dialog-body config-dialog-body">
+          <details class="history-list">
+            <summary>选择已保存配置或历史（{{ dialogConfigs.length + dialogHistory.length }}）</summary>
+            <p class="config-sub">仅显示{{ serviceMeta[cfgForm.service_type].label }}服务。选择后填入表单，保存时会新建配置；密钥不会在列表中显示。</p>
+            <p v-if="!dialogConfigs.length && !dialogHistory.length" class="config-sub">暂无记录。保存配置后可在这里选择。</p>
+            <div v-for="c in dialogConfigs" :key="`config-${c.id}`" class="history-row">
+              <div class="history-info">
+                <strong>{{ c.name }} <span class="config-sub">· 已保存</span></strong>
+                <span class="config-sub mono">{{ c.provider }} · {{ c.base_url || '未填写地址' }}</span>
+                <span class="config-sub mono">{{ (c.model || []).join('、') || '未填写模型' }}</span>
+              </div>
+              <button type="button" class="btn btn-sm" @click="useSavedCfg(c)">填入</button>
+            </div>
+            <div v-for="h in dialogHistory" :key="`history-${h.id}`" class="history-row">
+              <div class="history-info">
+                <strong>{{ h.name }} <span class="config-sub">· 历史版本</span></strong>
+                <span class="config-sub mono">{{ h.provider }} · {{ h.base_url || '未填写地址' }}</span>
+                <span class="config-sub mono">{{ h.model.join('、') || '未填写模型' }}</span>
+                <span class="config-sub">{{ formatHistoryDate(h.saved_at) }} · {{ h.has_key ? '已保存密钥' : '无密钥' }}</span>
+              </div>
+              <button type="button" class="btn btn-sm" @click="useCfgHistory(h)">填入</button>
+              <button type="button" class="btn btn-ghost btn-sm" @click="deleteCfgHistory(h)">删除</button>
+            </div>
+          </details>
           <div class="preset-picker">
             <button
               v-for="preset in presetsByType(cfgForm.service_type)"
@@ -516,7 +540,22 @@
             <span class="field-hint">{{ t('settings.cfg.priorityHint') }}</span>
           </label>
           <label class="field"><span class="field-label">API Key</span><input v-model="cfgForm.api_key" class="input" type="password" placeholder="sk-..." /></label>
-          <label class="field"><span class="field-label">Base URL</span><input v-model="cfgForm.base_url" class="input" placeholder="https://..." /></label>
+          <div class="field">
+            <label class="field-label" for="cfg-base-url">Base URL</label>
+            <input id="cfg-base-url" v-model="cfgForm.base_url" class="input" placeholder="https://..." />
+            <div v-if="savedBaseUrls.length" class="field-history">
+              <span class="field-hint">用过的地址（点击填入）</span>
+              <div class="field-history-options">
+                <button v-for="url in savedBaseUrls" :key="url" type="button" class="history-option mono" :class="{ selected: cfgForm.base_url === url }" @click="cfgForm.base_url = url">{{ url }}</button>
+              </div>
+            </div>
+            <span v-else class="field-hint">保存过的地址会显示在这里。</span>
+          </div>
+          <label v-if="cfgForm.service_type === 'video' && cfgForm.provider === 'video_inputs'" class="field">
+            <span class="field-label">Preset（可选）</span>
+            <input v-model="cfgForm.video_preset" class="input" maxlength="100" placeholder="例如 discount，依服务商文档填写" />
+            <span class="field-hint">仅当服务商要求或支持 preset 时填写；不同中转站的取值可能不同。</span>
+          </label>
           <div class="field">
             <span class="field-label">{{ t('settings.cfg.models') }}</span>
             <div v-if="cfgForm.models.length" class="model-chips">
@@ -539,6 +578,13 @@
               <button type="button" class="btn btn-sm" :disabled="!modelInput.trim()" @click="addModel">{{ t('common.add') }}</button>
             </div>
             <span class="field-hint">{{ t('settings.cfg.modelsHint') }}</span>
+            <div v-if="savedModelIds.length" class="field-history">
+              <span class="field-hint">用过的模型 ID（点击添加）</span>
+              <div class="field-history-options">
+                <button v-for="model in savedModelIds" :key="model" type="button" class="history-option mono" :class="{ selected: cfgForm.models.includes(model) }" :disabled="cfgForm.models.includes(model)" @click="cfgForm.models.push(model)">{{ model }}<span v-if="cfgForm.models.includes(model)"> · 已添加</span></button>
+              </div>
+            </div>
+            <span v-else class="field-hint">保存过的模型 ID 会显示在这里。</span>
           </div>
           <label v-if="cfgForm.service_type === 'text'" class="field">
             <span class="field-label">Temperature <span class="dim">({{ t('settings.cfg.tempHint') }})</span></span>
@@ -715,6 +761,7 @@ const baseTabs = computed(() => [
 
 // ===== AI Service Configs =====
 const cfgs = ref([])
+const cfgHistory = ref([])
 const cfgDialog = ref(false)
 const cfgEditId = ref(null)
 const cfgTesting = ref(false)
@@ -724,7 +771,11 @@ const huobaoSaving = ref(false)
 // 火宝节点选择：默认跟随界面语言（中文→国内 .cn，其他→国外 .com），一键配置与取 Key 链接共用
 const huobaoRegion = ref(locale.value?.startsWith('zh') ? 'cn' : 'com')
 const huobaoSiteUrl = computed(() => `https://api.firemux.${huobaoRegion.value}`)
-const cfgForm = reactive({ name: '', provider: '', api_key: '', base_url: '', models: [], service_type: 'text', priority: 0, temperature: '' })
+const cfgForm = reactive({ name: '', provider: '', api_key: '', base_url: '', models: [], service_type: 'text', priority: 0, temperature: '', video_preset: '' })
+const dialogConfigs = computed(() => cfgs.value.filter(c => c.service_type === cfgForm.service_type))
+const dialogHistory = computed(() => cfgHistory.value.filter(h => h.service_type === cfgForm.service_type))
+const savedBaseUrls = computed(() => [...new Set([...dialogConfigs.value, ...dialogHistory.value].map(c => (c.base_url || '').trim()).filter(Boolean))])
+const savedModelIds = computed(() => [...new Set([...dialogConfigs.value, ...dialogHistory.value].flatMap(c => Array.isArray(c.model) ? c.model : []).map(m => String(m).trim()).filter(Boolean))])
 // 模型标签编辑器：首位即默认模型；输入框支持回车添加、逗号/换行批量粘贴
 const modelInput = ref('')
 function addModel() {
@@ -753,7 +804,7 @@ const serviceTypes = computed(() => [
   { type: 'video', label: t('common.serviceType.video') },
 ])
 const providers = ['gemini', 'openai', 'volcengine', 'minimax', 'aliyun']
-const providerSelectOptions = computed(() => (cfgForm.service_type === 'video' ? ['volcengine', 'minimax', 'aliyun'] : cfgForm.service_type === 'text' ? ['gemini', 'openai', 'volcengine'] : ['gemini', 'openai', 'volcengine']).map(p => ({ label: p, value: p })))
+const providerSelectOptions = computed(() => (cfgForm.service_type === 'video' ? ['volcengine', 'minimax', 'aliyun', 'video_inputs'] : cfgForm.service_type === 'text' ? ['gemini', 'openai', 'volcengine'] : ['gemini', 'openai', 'volcengine']).map(p => ({ label: p === 'video_inputs' ? '通用视频 /v1/videos（inputs）' : p, value: p })))
 const serviceMeta = computed(() => ({
   text: { label: t('common.serviceType.text'), desc: t('settings.ai.meta.text') },
   image: { label: t('common.serviceType.image'), desc: t('settings.ai.meta.image') },
@@ -771,6 +822,7 @@ const providerPresets = {
     openai: { label: 'OpenAI 官方', baseUrl: 'https://api.openai.com', models: ['gpt-image-2'] },
   },
   video: {
+    video_inputs: { label: '通用视频接口（inputs 协议）', baseUrl: '', models: [] },
     aliyun: { label: '阿里云百炼 Wan 3.0', baseUrl: 'https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com', models: ['wan3.0-video', 'wan3.0-video-prime'] },
     volcengine: { label: 'Seedance 2.0 官方', baseUrl: 'https://ark.cn-beijing.volces.com', models: ['doubao-seedance-2-0-mini-260615', 'doubao-seedance-2-0-fast-260128', 'doubao-seedance-2-0-260128'] },
     minimax: { label: 'MiniMax H3 官方', baseUrl: 'https://api.minimaxi.com', models: ['MiniMax-H3'] },
@@ -800,8 +852,10 @@ function applyProviderPreset(type, provider) {
   const preset = providerPresets[type]?.[provider]
   if (!preset) return
   cfgForm.provider = preset.protocol || provider
-  cfgForm.base_url = preset.baseUrl
-  cfgForm.models = [...preset.models]
+  if (provider !== 'video_inputs') {
+    cfgForm.base_url = preset.baseUrl
+    cfgForm.models = [...preset.models]
+  }
   // 配置名持久化进 DB：用 provider 英文 + 服务类型英文标识拼，不随界面语言漂移
   cfgForm.name = `${preset.label}-${type}`
 }
@@ -813,7 +867,11 @@ function onProviderSelected(provider) {
   cfgTestResult.value = null
 }
 
-async function loadCfgs() { try { cfgs.value = await aiConfigAPI.list() } catch (e) { toastError(e) } }
+async function loadCfgs() { try { const [configs, history] = await Promise.all([aiConfigAPI.list(), aiConfigAPI.history()]); cfgs.value = configs; cfgHistory.value = history } catch (e) { toastError(e) } }
+function formatHistoryDate(value) { const date = new Date(value); return Number.isNaN(date.getTime()) ? value : date.toLocaleString() }
+function useSavedCfg(c) { startEditCfg(c); cfgEditId.value = null; toast.success('已填入配置，保存后创建新配置') }
+async function useCfgHistory(h) { try { useSavedCfg(await aiConfigAPI.loadHistory(h.id)) } catch (e) { toastError(e) } }
+async function deleteCfgHistory(h) { if (!window.confirm('确定删除这条历史记录？')) return; try { await aiConfigAPI.deleteHistory(h.id); await loadCfgs(); toast.success('历史记录已删除') } catch (e) { toastError(e) } }
 
 // ===== 默认模型选择 =====
 // 默认解析规则与工作台/后端一致：启用配置中优先级最高者的模型列表首位
@@ -836,7 +894,7 @@ async function setDefaultModel(type, c, m) {
     const models = [m, ...(Array.isArray(c.model) ? c.model : []).filter(x => x !== m)]
     const maxPriority = Math.max(0, ...cfgs.value.filter(x => x.service_type === type).map(x => x.priority || 0))
     const payload = { model: models }
-    if ((c.priority || 0) < maxPriority) payload.priority = maxPriority + 1
+    if (defaultModelOf(type)?.configId !== c.id) payload.priority = maxPriority + 1
     if (!c.is_active) payload.is_active = true // 停用配置无法成为默认,选择即启用
     await aiConfigAPI.update(c.id, payload)
     toast.success(t('settings.ai.defaultModelSwitched', { type: serviceMeta.value[type].label, model: m }))
@@ -886,7 +944,7 @@ function startAddCfg(t) {
   modelInput.value = ''
   cfgEditId.value = null
   cfgTestResult.value = null
-  Object.assign(cfgForm, { name: '', provider: '', api_key: '', base_url: '', models: [], service_type: t, priority: 0, temperature: '' })
+  Object.assign(cfgForm, { name: '', provider: '', api_key: '', base_url: '', models: [], service_type: t, priority: 0, temperature: '', video_preset: '' })
   const firstPreset = presetsByType(t)[0]
   if (firstPreset) applyProviderPreset(t, firstPreset.provider)
   cfgDialog.value = true
@@ -904,6 +962,7 @@ function startEditCfg(c) {
     service_type: c.service_type,
     priority: c.priority ?? 0,
     temperature: c.temperature ?? '',
+    video_preset: c.video_preset || '',
   })
   cfgDialog.value = true
 }
@@ -947,8 +1006,9 @@ async function saveCfg() {
     toast.warning(t('settings.cfg.tempInvalid')); return
   }
   try {
-    if (cfgEditId.value) await aiConfigAPI.update(cfgEditId.value, { name: cfgForm.name, provider: cfgForm.provider, api_key: cfgForm.api_key, base_url: cfgForm.base_url, model: models, priority: cfgForm.priority, temperature })
-    else await aiConfigAPI.create({ service_type: cfgForm.service_type, provider: cfgForm.provider, name: cfgForm.name || `${cfgForm.provider}-${cfgForm.service_type}`, api_key: cfgForm.api_key, base_url: cfgForm.base_url, model: models, priority: cfgForm.priority, temperature })
+    const videoPreset = cfgForm.provider === 'video_inputs' ? { video_preset: cfgForm.video_preset.trim() } : {}
+    if (cfgEditId.value) await aiConfigAPI.update(cfgEditId.value, { name: cfgForm.name, provider: cfgForm.provider, api_key: cfgForm.api_key, base_url: cfgForm.base_url, model: models, priority: cfgForm.priority, temperature, ...videoPreset })
+    else await aiConfigAPI.create({ service_type: cfgForm.service_type, provider: cfgForm.provider, name: cfgForm.name || `${cfgForm.provider}-${cfgForm.service_type}`, api_key: cfgForm.api_key, base_url: cfgForm.base_url, model: models, priority: cfgForm.priority, temperature, ...videoPreset })
     cfgDialog.value = false; toast.success(t('common.saved')); loadCfgs()
   } catch (e) { toastError(e) }
 }
@@ -1528,11 +1588,22 @@ onBeforeUnmount(stopUsagePoll)
 }
 .hqm-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 10px;
   font-size: 11px;
   line-height: 1.6;
 }
+.history-list { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 12px; }
+.history-list summary { cursor: pointer; font-weight: 650; font-size: 13px; }
+.history-list > p { margin: 8px 0; }
+.history-row { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-top: 1px solid var(--border); }
+.history-info { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 3px; overflow-wrap: anywhere; }
+.field-history { display: flex; flex-direction: column; gap: 5px; }
+.field-history-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.history-option { max-width: 100%; text-align: left; overflow-wrap: anywhere; padding: 5px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-2); color: var(--text-2); cursor: pointer; font-size: 11px; }
+.history-option:hover, .history-option.selected { border-color: var(--accent); color: var(--accent); }
+.history-option:disabled { cursor: default; opacity: .75; }
 .hqm-label {
   flex-shrink: 0;
   width: 28px;

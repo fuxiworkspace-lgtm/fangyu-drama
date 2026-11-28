@@ -9,6 +9,7 @@ import { getAbsolutePath } from '../utils/storage.js'
 import { downloadVideo, safeTaskError } from './video-download.js'
 import { isOpenAiFitUrl, prepareOpenAiFitImages } from './openai-fit-images.js'
 import { prepareReferenceAudio, resolveReferenceAudioUrls } from './reference-audio.js'
+import { joinProviderUrl } from './adapters/url.js'
 import { getActiveConfig, getConfigById } from './ai.js'
 import { now } from '../utils/response.js'
 import { downloadFile, fetchImageAsCompressedDataUrl, generateImageThumb, readImageAsCompressedDataUrl, readImageAsDataUrl, saveBase64Image } from '../utils/storage.js'
@@ -93,6 +94,7 @@ export async function generateImage(params: GenerateImageParams): Promise<number
     ? (await getConfigById(params.configId)) ?? await getActiveConfig('image')
     : await getActiveConfig('image')
   if (!config) throw new Error('未配置图片模型，请先到「设置」页添加并启用 AI 服务')
+  if (params.referenceImages?.length && !['openai', 'gemini', 'volcengine'].includes(config.provider)) throw new Error('当前图片服务暂不支持参考图生成，请切换支持参考图的服务')
   const dramaId = await resolvePromptDramaId(params)
   const prompt = withNegativePrompt(params.prompt, await getDramaNegativePrompt(dramaId))
 
@@ -144,8 +146,16 @@ export async function generateVideo(params: GenerateVideoParams): Promise<number
       : await getActiveConfig('video')
     if (!config) throw new Error('未配置视频模型，请先到「设置」页添加并启用 AI 服务')
 
+    if (config.provider === 'video_inputs') {
+      const refs = [params.imageUrl, params.firstFrameUrl, params.lastFrameUrl, ...(params.referenceImageUrls || []), ...(params.referenceVideoUrls || []), ...(params.referenceAudioUrls || [])].filter((v): v is string => !!v)
+      for (const ref of refs) {
+        const resolved = resolvePublicMediaUrl(ref, 'file')
+        if (!resolved || !/^https?:\/\//i.test(resolved)) throw new Error('通用视频接口的参考素材需要公网 URL；本地素材需配置 PUBLIC_BASE_URL')
+      }
+    }
     const dramaId = await resolvePromptDramaId(params)
     const prompt = withNegativePrompt(params.prompt, await getDramaNegativePrompt(dramaId))
+
 
     params.referenceAudioUrls = await prepareReferenceAudio(params.referenceAudioUrls, config.provider)
 
@@ -255,7 +265,7 @@ async function processTask(id: number, config: AIConfig) {
     if (type === 'image') {
       const adapter = getImageAdapter(config.provider)
       const resolvedReferenceImages = await normalizeReferenceImages(params.referenceImages, !!record.characterId)
-      if ((params.referenceImages || []).filter(Boolean).length && resolvedReferenceImages.length !== new Set((params.referenceImages || []).filter(Boolean)).size) throw new Error('人物参考图读取失败，请检查或重新上传人物卡后重试')
+      if ((params.referenceImages || []).filter(Boolean).length && resolvedReferenceImages.length !== new Set((params.referenceImages || []).filter(Boolean)).size) throw new Error('参考图片读取失败，请检查或重新上传照片后重试')
       ;({ url, method, headers, body } = adapter.buildGenerateRequest(config, {
         id: record.id,
         model: record.model,
@@ -266,10 +276,11 @@ async function processTask(id: number, config: AIConfig) {
       }))
     } else {
       const adapter = getVideoAdapter(config.provider)
-      let resolvedImageUrl = await normalizeVideoReferenceUrl(params.imageUrl)
-      let resolvedFirstFrameUrl = await normalizeVideoReferenceUrl(params.firstFrameUrl)
-      let resolvedLastFrameUrl = await normalizeVideoReferenceUrl(params.lastFrameUrl)
-      let resolvedReferenceImageUrls = await normalizeVideoReferenceUrls(params.referenceImageUrls)
+      const publicInputs = config.provider === 'video_inputs'
+      let resolvedImageUrl = publicInputs ? resolvePublicMediaUrl(params.imageUrl, 'file') : await normalizeVideoReferenceUrl(params.imageUrl)
+      let resolvedFirstFrameUrl = publicInputs ? resolvePublicMediaUrl(params.firstFrameUrl, 'file') : await normalizeVideoReferenceUrl(params.firstFrameUrl)
+      let resolvedLastFrameUrl = publicInputs ? resolvePublicMediaUrl(params.lastFrameUrl, 'file') : await normalizeVideoReferenceUrl(params.lastFrameUrl)
+      let resolvedReferenceImageUrls: string[] = publicInputs ? (params.referenceImageUrls || []).map((x: string) => resolvePublicMediaUrl(x, 'file')).filter((x: string | null): x is string => !!x) : await normalizeVideoReferenceUrls(params.referenceImageUrls)
       if (config.provider === 'minimax' && isOpenAiFitUrl(config.baseUrl)) {
         if ((params.referenceImageUrls || []).filter(Boolean).length !== resolvedReferenceImageUrls.length || (params.imageUrl && !resolvedImageUrl) || (params.firstFrameUrl && !resolvedFirstFrameUrl) || (params.lastFrameUrl && !resolvedLastFrameUrl)) throw new Error('参考图片读取失败，请检查素材文件后重试')
         const unique = [...new Set([resolvedFirstFrameUrl, resolvedImageUrl, resolvedLastFrameUrl, ...resolvedReferenceImageUrls].filter((v): v is string => !!v))]
@@ -336,7 +347,23 @@ async function processTask(id: number, config: AIConfig) {
       record.taskId = gatewayTaskId
     }
 
-    if (!resp.ok) throw new Error(`API error ${resp.status}: ${await resp.text()}`)
+    if (!resp.ok) {
+      const responseText = await resp.text()
+      if (type === 'video' && config.provider === 'video_inputs') {
+        let upstreamId: unknown
+        try { upstreamId = JSON.parse(responseText)?.error?.task_id } catch {}
+        if (typeof upstreamId === 'string' && upstreamId.trim()) {
+          const next = { ...params, inputsMediaTask: true }
+          await db.update(schema.sysTask).set({ params: JSON.stringify(next) }).where(eq(schema.sysTask.id, id))
+          record.params = JSON.stringify(next)
+          record.taskId = upstreamId
+          await markPolling(id, upstreamId)
+          await pollTask(record, config, upstreamId)
+          return
+        }
+      }
+      throw new Error(`API error ${resp.status}: ${responseText}`)
+    }
     const result = await resp.json() as any
     logTaskPayload(label, 'response payload', { id, provider: config.provider, result })
 
@@ -420,7 +447,9 @@ async function pollTask(record: SysTaskRecord, config: AIConfig, taskId: string)
     }
     await new Promise(r => setTimeout(r, profile.intervalMs))
     try {
-      const { url, method, headers } = adapter.buildPollRequest(config, taskId)
+      const pollRequest = adapter.buildPollRequest(config, taskId)
+      if (type === 'video' && config.provider === 'video_inputs' && parseTaskParams(record.params).inputsMediaTask) pollRequest.url = joinProviderUrl(config.baseUrl, '/v1', `/media/tasks/${encodeURIComponent(taskId)}`)
+      const { url, method, headers } = pollRequest
       logTaskProgress(label, 'poll-request', {
         id: record.id,
         taskId,
@@ -439,6 +468,11 @@ async function pollTask(record: SysTaskRecord, config: AIConfig, taskId: string)
       })
       if (!resp.ok) continue
       const result = await resp.json() as any
+
+      if (type === 'video' && config.provider === 'video_inputs' && String(result?.status || '').toLowerCase() === 'unknown') {
+        await failTask(record.id, '上游返回 unknown，原任务 ID 已保留，请先到服务商处核查，不要重复提交', 'submission_unknown')
+        return
+      }
 
       // 图片/视频 PollResponse 结构不同，这里统一按 any 取值后按 type 分支
       const pollResp: any = adapter.parsePollResponse(result)
@@ -462,7 +496,11 @@ async function pollTask(record: SysTaskRecord, config: AIConfig, taskId: string)
               return
             }
           }
-        } else if (pollResp.videoUrl || (isOpenAiFitUrl(config.baseUrl) && config.provider === 'minimax')) {
+        } else if (config.provider === 'video_inputs' && parseTaskParams(record.params).inputsMediaTask) {
+          await failTask(record.id, '上游媒体任务已完成，请在服务商处查询结果；原任务 ID 已保留，请勿重复提交', 'submission_unknown')
+          return
+        } else if (pollResp.videoUrl || (isOpenAiFitUrl(config.baseUrl) && config.provider === 'minimax') || config.provider === 'video_inputs') {
+          if (config.provider === 'video_inputs') pollResp.videoUrl = joinProviderUrl(config.baseUrl, '/v1', `/videos/${encodeURIComponent(taskId)}/content`)
           if (!pollResp.videoUrl) pollResp.videoUrl = `https://openai.fit/v1/videos/${encodeURIComponent(taskId)}/content`
           logTaskSuccess(label, 'poll-complete', { id: record.id, taskId, videoUrl: pollResp.videoUrl })
           await handleVideoComplete(record, pollResp.videoUrl, pollResp.duration)
@@ -575,6 +613,12 @@ async function hasNewerImageTask(record: SysTaskRecord, condition: SQL<unknown>,
 async function openAiFitDownloadOptions(record: SysTaskRecord, url: string) {
   let parsed: URL
   try { parsed = new URL(url) } catch { return {} }
+  if (record.provider === 'video_inputs' && record.taskId && record.configBaseUrl) {
+    const expected = joinProviderUrl(record.configBaseUrl, '/v1', `/videos/${encodeURIComponent(record.taskId)}/content`)
+    if (url !== expected) return {}
+    const config = await recoveryConfig(record)
+    return { headers: { Authorization: `Bearer ${config.apiKey}` } }
+  }
   if (record.provider !== 'minimax' || !record.taskId || !isOpenAiFitUrl(record.configBaseUrl || '') || parsed.origin !== 'https://openai.fit' || parsed.pathname !== `/v1/videos/${encodeURIComponent(record.taskId)}/content`) return {}
   const config = await recoveryConfig(record)
   return { headers: { Authorization: `Bearer ${config.apiKey}` } }
