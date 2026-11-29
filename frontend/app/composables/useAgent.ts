@@ -1,6 +1,6 @@
 import { toast } from 'vue-sonner'
 import { api } from './useApi'
-import { toastError } from './useToast'
+import { mapError, toastError } from './useToast'
 import { i18n } from './i18n'
 
 export function useAgent() {
@@ -23,7 +23,10 @@ export function useAgent() {
       await onDone?.(data)
       toast.success(preview ? '草稿已生成，请预览后选择是否采用' : i18n.global.t('composables.agent.done'))
     } catch (err: any) {
-      toastError(err)
+      if (type === 'storyboard_breaker' && /已保留 \d+ 个未完成分镜/.test(err?.message || '')) {
+        const count = err.message.match(/已保留 (\d+) 个未完成分镜/)?.[1]
+        toast.error(`${mapError(err)} 已保留 ${count} 个未完成分镜，请到「草稿与历史」查看，正式内容未改变。`, { duration: 12000 })
+      } else toastError(err)
     } finally {
       running.value = false
       runningType.value = null

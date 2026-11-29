@@ -168,9 +168,10 @@ const readStoryboardContext = createTool({
         name: c.name,
         role: c.role || '',
         description: c.description || '',
-        appearance: c.appearance || '',
-        styling: c.styling || '',
-        image_url: c.imageUrl || '',
+        appearance: c.lockedImageUrl && c.lockedAppearance !== null ? c.lockedAppearance : (c.appearance || ''),
+        styling: c.lockedImageUrl && c.lockedStyling !== null ? c.lockedStyling : (c.styling || ''),
+        appearance_locked: Boolean(c.lockedImageUrl),
+        image_url: c.lockedImageUrl || c.imageUrl || '',
         reference_images: c.referenceImages || '',
         has_voice: Boolean(c.voiceAudioUrl?.trim()),
         voice_reference: c.voiceAudioUrl?.trim() ? `#${c.name}` : null,
@@ -307,6 +308,8 @@ const saveStoryboards = createTool({
     }
     if (draftId) {
       writeStoryboardDraft(draftId, episodeId, storyboards, !!replace_existing)
+      const progress = context?.requestContext?.get('storyboardProgress' as never)
+      if (typeof progress === 'function') progress()
       return { message: `Saved ${storyboards.length} storyboards to draft`, count: storyboards.length }
     }
     if (replace_existing === true) {

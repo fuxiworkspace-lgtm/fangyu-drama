@@ -254,6 +254,7 @@
                       </button>
                     </div>
                     <CharacterReferenceImages :character="m" :busy="isUploading(m)" @remove="removeCharacterReference(m, $event)" />
+                    <CharacterAppearanceLock :character="m" @updated="load" />
                   </div>
                   <div class="asset-final-prompt" :title="m.finalPrompt || ''">
                     <span class="afp-label">{{ t('episode.asset.finalPromptTurnaround') }}</span>
@@ -1060,6 +1061,9 @@ onMounted(load)
   color: var(--text-2);
 }
 .tab-btn.on .tab-count { background: var(--accent-bg); color: var(--accent-text); }
+.page-tabs .tab-btn { font-size: 16px; padding: 12px 6px 14px; gap: 9px; }
+.page-tabs .tab-btn svg { width: 18px; height: 18px; }
+.page-tabs .tab-count { font-size: 12px; min-width: 22px; height: 22px; }
 
 /* Episode Grid — 横向紧凑卡片，多列 */
 .ep-grid {
@@ -1225,6 +1229,7 @@ onMounted(load)
 
 /* ===== 素材库 ===== */
 .asset-filter { margin-bottom: 16px; }
+.asset-filter .seg-item { font-size: 14px; font-weight: 600; padding: 8px 16px; min-height: 38px; }
 
 .asset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; align-items: stretch; }
 .character-asset-grid {
@@ -1243,7 +1248,7 @@ onMounted(load)
   border-radius: var(--radius);
   border-left: 3px solid var(--text-3);
   background: var(--bg-1);
-  font-size: 13.5px;
+  font-size: 16px;
   font-weight: 700;
   color: var(--text-1);
 }
@@ -1350,7 +1355,7 @@ onMounted(load)
   flex-wrap: wrap;
 }
 .character-name {
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.25;
   color: var(--text-0);
 }
@@ -1361,7 +1366,7 @@ onMounted(load)
   gap: 2px;
   padding-top: 7px;
   border-top: 1px solid var(--border);
-  font-size: 10.5px;
+  font-size: 12px;
   line-height: 1.5;
 }
 .afp-label {
@@ -1442,14 +1447,14 @@ onMounted(load)
   min-width: 0;
 }
 .asset-name {
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 650;
   color: var(--text-0);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.asset-meta { font-size: 11px; line-height: 1.5; }
+.asset-meta { font-size: 12px; line-height: 1.5; }
 .asset-desc {
   display: -webkit-box;
   -webkit-box-orient: vertical;

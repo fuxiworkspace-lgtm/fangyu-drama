@@ -6,3 +6,7 @@ export function characterReferencePaths(c: any): string[] {
   const image = c?.image_url || c?.imageUrl || ''
   return /^\/?static\/uploads\//.test(image) ? [image] : []
 }
+
+export function characterVideoImage(c: any): string {
+  return c?.locked_image_url || c?.lockedImageUrl || c?.image_url || c?.imageUrl || ''
+}

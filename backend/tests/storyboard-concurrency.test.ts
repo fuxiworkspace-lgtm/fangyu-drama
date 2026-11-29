@@ -56,4 +56,32 @@ test('streaming preview saves a draft without replacing existing storyboards', a
   assert.equal((sqlite.prepare('SELECT state FROM creative_versions WHERE id = ?').get(data.draft_id) as any).state, 'draft')
   assert.equal((sqlite.prepare('SELECT COUNT(*) AS n FROM storyboards WHERE episode_id = 1').get() as any).n, 1)
 })
+test('transient provider errors retry an empty preview once', async t => {
+  let attempts = 0
+  const fake = { stream: async (_messages: any, options: any) => ({ getFullOutput: async () => {
+    if (++attempts === 1) throw Object.assign(new Error('unavailable'), { statusCode: 503 })
+    await (storyboardTools.saveStoryboards.execute as any)({ storyboards: [{ shot_number: 1, description: '人物走进会议室，在桌旁坐下开始交谈。' }] }, { requestContext: options.requestContext })
+    return { text: '完成', finishReason: 'stop', toolCalls: [], toolResults: [] }
+  } }) }
+  t.mock.method(mastra, 'getAgent', () => fake as any)
+  const response = await app.request('/agent/storyboard_breaker/chat', { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({message:'test', drama_id:1, episode_id:1, preview:true}) })
+  assert.equal(response.status, 200)
+  assert.equal(attempts, 2)
+})
+test('partial preview is retained for inspection and is not retried', async t => {
+  let attempts = 0
+  const fake = { stream: async (_messages: any, options: any) => ({ getFullOutput: async () => {
+    attempts++
+    await (storyboardTools.saveStoryboards.execute as any)({ storyboards: [{ shot_number: 1, description: '人物走进会议室，在桌旁坐下开始交谈。' }] }, { requestContext: options.requestContext })
+    throw Object.assign(new Error('unavailable'), { statusCode: 503 })
+  } }) }
+  t.mock.method(mastra, 'getAgent', () => fake as any)
+  const response = await app.request('/agent/storyboard_breaker/chat', { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({message:'test', drama_id:1, episode_id:1, preview:true}) })
+  assert.equal(response.status, 400)
+  assert.match((await response.json() as any).message, /已保留 1 个未完成分镜/)
+  assert.equal(attempts, 1)
+  const draft = sqlite.prepare("SELECT state, payload FROM creative_versions WHERE episode_id=1 ORDER BY id DESC LIMIT 1").get() as any
+  assert.equal(draft.state, 'failed')
+  assert.equal(JSON.parse(draft.payload).shots.length, 1)
+})
 test.after(async()=>{ await fs.rm(root,{recursive:true,force:true}) })

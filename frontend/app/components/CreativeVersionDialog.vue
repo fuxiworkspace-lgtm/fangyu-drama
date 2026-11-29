@@ -4,7 +4,7 @@
       <header class="dialog-head"><h2 class="dialog-title">{{ kind === 'script' ? '剧本' : '分镜' }}草稿与历史版本</h2><button class="btn btn-sm ml-auto" @click="$emit('close')">关闭</button></header>
       <div class="version-body">
         <aside class="version-list"><p class="dim">选择版本查看内容</p><button v-for="v in versions" :key="v.id" class="version-option" :class="{active: chosen?.id === v.id}" @click="chosen = v"><strong>{{ v.state === 'draft' ? '待采用草稿' : v.state === 'history' ? '历史版本' : v.state === 'applied' ? '已采用草稿' : v.state === 'failed' ? '生成失败' : '生成中' }}</strong><small>{{ formatDate(v.created_at) }}</small></button><p v-if="!versions.length" class="dim">暂无版本</p></aside>
-        <section class="version-content" v-if="chosen"><p class="dim">{{ chosen.state === 'draft' ? '草稿不会自动替换当前内容，请检查后采用。' : chosen.state === 'history' ? '恢复此版本前会保留当前内容。' : '此版本仅供查看。' }}</p>
+        <section class="version-content" v-if="chosen"><p class="dim">{{ chosen.state === 'draft' ? '草稿不会自动替换当前内容，请检查后采用。' : chosen.state === 'history' ? '恢复此版本前会保留当前内容。' : chosen.state === 'failed' ? '生成未完成，以下内容可能不完整，仅供查看。' : '此版本仅供查看。' }}</p>
           <pre v-if="kind === 'script'" class="version-text">{{ chosen.payload.script_content || '（无内容）' }}</pre>
           <div v-else class="version-shots"><article v-for="(shot, index) in shotRows" :key="index"><strong>分镜 {{ shot.shot_number || shot.storyboard_number || index + 1 }} · {{ shot.duration || 0 }} 秒</strong><p>{{ shot.description || '（无画面描述）' }}</p><p v-if="shot.video_prompt" class="dim">{{ shot.video_prompt }}</p></article><p v-if="!shotRows.length">暂无分镜</p></div>
         </section>

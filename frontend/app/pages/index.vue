@@ -24,6 +24,12 @@
       </div>
     </div>
 
+    <section class="workspace-shortcuts" aria-label="创作快捷入口">
+      <button type="button" class="workspace-shortcut workspace-primary" @click="showCreate = true"><span class="shortcut-icon"><Clapperboard :size="21" /></span><span><strong>开始创作</strong><small>新建项目，开始剧本与视频制作</small></span><ArrowUpRight :size="16" class="shortcut-arrow" /></button>
+      <NuxtLink to="/assets" class="workspace-shortcut"><span class="shortcut-icon"><Database :size="21" /></span><span><strong>资产管理</strong><small>人物、场景和音色统一管理</small></span><ArrowUpRight :size="16" class="shortcut-arrow" /></NuxtLink>
+      <NuxtLink to="/settings" class="workspace-shortcut"><span class="shortcut-icon"><SlidersHorizontal :size="21" /></span><span><strong>创作设置</strong><small>配置 AI 服务、风格与角色</small></span><ArrowUpRight :size="16" class="shortcut-arrow" /></NuxtLink>
+    </section>
+    <div class="projects-heading"><h2>我的项目</h2><span>继续你的创作</span></div>
     <div class="toolbar">
       <label class="search-box">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
@@ -163,11 +169,28 @@
               <span class="field-label">{{ t('index.createDialog.name') }} <span class="required">*</span></span>
               <input v-model="form.title" class="input" :placeholder="t('index.createDialog.namePlaceholder')" required autofocus />
             </label>
-            <label class="field">
+            <div class="field"><span class="field-label">剧本来源</span>
+              <div class="source-options"><button type="button" :class="{active: scriptMode === 'manual'}" @click="scriptMode = 'manual'">逐集填写<small>先创建项目，之后逐集添加剧本</small></button><button type="button" :class="{active: scriptMode === 'import'}" @click="scriptMode = 'import'">导入整部剧本<small>按集标题识别，确认后创建各集</small></button></div>
+              <template v-if="scriptMode === 'import'">
+                <span class="field-hint">粘贴剧本或导入 UTF-8 的 TXT / Markdown 文件。支持“第1集”“第一集”等标题；未识别到标题时保留为一集。</span>
+                <input type="file" accept=".txt,.md,text/plain,text/markdown" @change="readScriptFile" />
+                <textarea v-model="scriptText" class="input script-input" placeholder="粘贴整部剧本，例如：&#10;第一集 标题&#10;剧本内容……&#10;第二集 标题&#10;剧本内容……" @input="importPreview = []"></textarea>
+                <button type="button" class="btn btn-sm" @click="previewImport">识别并预览分集</button>
+                <div v-if="importPreview.length" class="import-preview"><strong>分集预览（{{ importPreview.length }} 集）</strong><p class="field-hint">可修改标题或内容；请核对分集边界后创建。</p><div v-for="(ep, i) in importPreview" :key="i" class="import-episode"><input v-model="ep.title" class="input" :aria-label="`第${i + 1}集标题`" /><textarea v-model="ep.content" class="input" rows="4" :aria-label="`第${i + 1}集内容`"></textarea><button v-if="importPreview.length > 1" type="button" class="btn btn-sm" @click="mergeImportEpisode(i)">{{ i ? '合并到上一集' : '合并到下一集' }}</button></div></div>
+              </template>
+            </div>
+            <div class="field">
               <span class="field-label">{{ t('index.createDialog.style') }}</span>
-              <BaseSelect v-model="form.style" :options="styleSelectOptions" :placeholder="t('index.createDialog.stylePlaceholder')" searchable />
+              <input v-model="styleSearch" class="input" :placeholder="locale === 'zh' ? '搜索风格名称' : 'Search styles'" />
+              <div class="style-grid" role="radiogroup" :aria-label="t('index.createDialog.style')">
+                <button v-for="p in visibleStyles" :key="p.id" type="button" class="style-card" :class="[styleCategory(p), { selected: form.style === p.value }]" role="radio" :aria-checked="form.style === p.value" @click="form.style = p.value">
+                  <span class="style-card-art" :style="stylePreview(p)" aria-hidden="true"></span><span class="style-card-name">{{ p.name }}</span>
+                </button>
+              </div>
+              <span v-if="!visibleStyles.length" class="field-hint">{{ locale === 'zh' ? '没有找到匹配的风格' : 'No matching styles' }}</span>
+              <button v-if="!styleSearch && filteredStyles.length > 14" class="style-expand" type="button" @click="stylesExpanded = !stylesExpanded">{{ stylesExpanded ? (locale === 'zh' ? '收起' : 'Show less') : (locale === 'zh' ? `展开全部 ${filteredStyles.length} 种风格` : `Show all ${filteredStyles.length} styles`) }}</button>
               <span v-if="selectedStyleDesc" class="field-hint">{{ selectedStyleDesc }}</span>
-            </label>
+            </div>
             <label class="field">
               <span class="field-label">{{ t('index.createDialog.aspectRatio') }}</span>
               <BaseSelect v-model="form.aspect_ratio" :options="aspectRatioOptions" :placeholder="t('index.createDialog.aspectRatioPlaceholder')" />
@@ -176,7 +199,7 @@
           </div>
           <div class="dialog-foot">
             <button type="button" class="btn" @click="showCreate = false">{{ t('common.cancel') }}</button>
-            <button type="submit" class="btn btn-primary">
+            <button type="submit" class="btn btn-primary" :disabled="creating">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
                 <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
               </svg>
@@ -198,12 +221,14 @@
 </template>
 
 <script setup>
+import { stylePreviewNames, stylePreview, styleCategory } from '~/utils/style-preview'
 import { toast } from 'vue-sonner'
 import { toastError } from '~/composables/useToast'
 import { useI18n } from 'vue-i18n'
-import { Clock, CircleHelp } from 'lucide-vue-next'
+import { Clock, CircleHelp, Clapperboard, Database, SlidersHorizontal, ArrowUpRight } from 'lucide-vue-next'
 import { dramaAPI, stylePresetAPI } from '~/composables/useApi'
 import BaseSelect from '~/components/BaseSelect.vue'
+import { splitScript } from '~/utils/split-script'
 import { startTour, autoTour } from '~/composables/useTour'
 
 const { t, locale } = useI18n()
@@ -222,8 +247,27 @@ const activeMenuId = ref(null)
 const dramaToDelete = ref(null)
 const deletingDrama = ref(false)
 const form = ref({ title: '', style: '', aspect_ratio: '16:9' })
+const scriptMode = ref('manual')
+const scriptText = ref('')
+const importPreview = ref([])
+const creating = ref(false)
+async function readScriptFile(event) {
+  const file = event.target.files?.[0]
+  if (!file) return
+  if (file.size > 2 * 1024 * 1024) { toast.error('文件不能超过 2 MB'); event.target.value = ''; return }
+  try { scriptText.value = await file.text(); importPreview.value = []; event.target.value = '' } catch (error) { toastError(error) }
+}
+function previewImport() { if (!scriptText.value.trim()) { toast.warning('请先输入或导入剧本'); return } importPreview.value = splitScript(scriptText.value) }
+function mergeImportEpisode(index) {
+  const target = index ? index - 1 : 1
+  importPreview.value[target].content = index ? importPreview.value[target].content + importPreview.value[index].content : importPreview.value[index].content + importPreview.value[target].content
+  importPreview.value.splice(index, 1)
+}
 const stylePresets = ref([])
-const styleSelectOptions = computed(() => stylePresets.value.map(p => ({ label: p.name, value: p.value })))
+const styleSearch = ref('')
+const stylesExpanded = ref(true)
+const filteredStyles = computed(() => stylePresets.value.filter(p => `${p.name} ${p.value} ${p.description || ''}`.toLowerCase().includes(styleSearch.value.trim().toLowerCase())).sort((a, b) => Number(stylePreviewNames.has(b.value)) - Number(stylePreviewNames.has(a.value))))
+const visibleStyles = computed(() => (styleSearch.value || stylesExpanded.value) ? filteredStyles.value : filteredStyles.value.slice(0, 14))
 const selectedStyleDesc = computed(() => stylePresets.value.find(p => p.value === form.value.style)?.description || '')
 // 常量数组 label 渲染时求值（语言切换即时生效），value 为逻辑值
 const aspectRatioOptions = computed(() => ([
@@ -304,14 +348,16 @@ async function load() {
 }
 
 async function create() {
-  if (!form.value.title?.trim()) return
+  if (!form.value.title?.trim() || creating.value) return
+  if (scriptMode.value === 'import' && (!importPreview.value.length || importPreview.value.some(ep => !ep.title.trim() || !ep.content.trim()))) { toast.warning('请先识别分集并检查每集标题和内容'); return }
+  creating.value = true
   try {
-    const d = await dramaAPI.create(form.value)
+    const d = scriptMode.value === 'import' ? await dramaAPI.importScript({ ...form.value, episodes: importPreview.value }) : await dramaAPI.create(form.value)
     showCreate.value = false
     navigateTo(`/drama/${d.id}`)
   } catch (e) {
     toastError(e)
-  }
+  } finally { creating.value = false }
 }
 
 async function confirmDelDrama() {
@@ -375,6 +421,8 @@ onMounted(() => setTimeout(() => autoTour('index', INDEX_TOUR, t), 600))
 </script>
 
 <style scoped>
+.workspace-shortcuts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:4px 0 24px}.workspace-shortcut{display:flex;align-items:center;gap:13px;min-height:92px;padding:17px;border:1px solid var(--border);border-radius:13px;background:var(--bg-1);color:var(--text-1);text-decoration:none;text-align:left;font:inherit;cursor:pointer;transition:border-color .16s,transform .16s}.workspace-shortcut:hover{border-color:var(--accent);transform:translateY(-2px)}.workspace-primary{background:var(--accent-bg);border-color:var(--accent)}.shortcut-icon{display:grid;place-items:center;flex-shrink:0;width:43px;height:43px;border-radius:11px;background:var(--bg-2);color:var(--accent-text)}.workspace-shortcut strong,.workspace-shortcut small{display:block}.workspace-shortcut strong{font-size:14px;color:var(--text-0)}.workspace-shortcut small{margin-top:5px;font-size:11px;line-height:1.5;color:var(--text-3)}.shortcut-arrow{margin-left:auto;flex-shrink:0;color:var(--text-3)}.projects-heading{display:flex;align-items:baseline;gap:10px;margin-bottom:12px}.projects-heading h2{font-size:16px;margin:0;color:var(--text-0)}.projects-heading span{font-size:11px;color:var(--text-3)}@media(max-width:760px){.workspace-shortcuts{grid-template-columns:1fr;gap:8px}.workspace-shortcut{min-height:60px;padding:10px}.shortcut-icon{width:38px;height:38px}}
+
 .page {
   padding: 20px 28px 48px;
   overflow-y: auto;
@@ -614,7 +662,25 @@ onMounted(() => setTimeout(() => autoTour('index', INDEX_TOUR, t), 600))
 .empty-title { font-size: 14px; font-weight: 600; color: var(--text-1); }
 .empty-desc { font-size: 12px; color: var(--text-3); max-width: 240px; line-height: 1.6; }
 
-.create-dialog { width: 460px; max-width: calc(100vw - 32px); }
+.create-dialog { width: 900px; max-width: calc(100vw - 32px); max-height: calc(100dvh - 32px); overflow: hidden; }
+.create-dialog .dialog-head, .create-dialog .dialog-foot { flex: 0 0 auto; }
+.create-dialog .dialog-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.create-dialog .dialog-body > .field { flex-shrink: 0; }
+.source-options{display:grid;grid-template-columns:1fr 1fr;gap:8px}.source-options button{border:1px solid var(--border);border-radius:9px;padding:12px;text-align:left;background:var(--bg-1);color:var(--text-1);font-weight:600;cursor:pointer}.source-options button.active{border-color:var(--accent);background:var(--accent-bg);color:var(--accent-text)}.source-options small{display:block;margin-top:5px;font-weight:400;color:var(--text-3)}.script-input{min-height:130px;resize:vertical}.import-preview{padding:12px;border:1px solid var(--border);border-radius:9px}.import-episode{display:flex;flex-direction:column;align-items:flex-start;gap:7px;padding:10px 0;border-top:1px solid var(--border)}.import-episode textarea{width:100%;resize:vertical}
+.style-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: max-content; align-content: start; gap: 12px; padding: 3px; }
+.style-card { position:relative; min-width:0; aspect-ratio:16 / 9; overflow:hidden; border:2px solid transparent; border-radius:10px; cursor:pointer; text-align:left; color:white; background:#26384a; padding:0; }
+.style-card-art { position:absolute; inset:0; background-image:url('/style-gallery.png'); background-size:200% 300%; background-position:0 0; }
+.art-animation .style-card-art { background-position:100% 0; }
+.art-fantasy .style-card-art { background-position:0 50%; }
+.art-3d .style-card-art { background-position:100% 50%; }
+.art-ink .style-card-art { background-position:0 100%; }
+.art-watercolor .style-card-art { background-position:100% 100%; }
+.style-card::after { content:''; position:absolute; inset:35% 0 0; background:linear-gradient(transparent,rgba(0,0,0,.8)); }
+.style-card.selected { border-color:var(--accent, #ff8126); box-shadow:0 0 0 2px rgba(255,129,38,.25); }
+.style-card:focus-visible { outline:3px solid #ff9a4e; outline-offset:2px; }
+.style-card-name { position:absolute; z-index:1; bottom:8px; left:9px; right:6px; font-size:13px; font-weight:600; line-height:1.2; }
+.style-expand { align-self:flex-start; padding:4px 0; border:0; color:var(--accent, #ff8126); background:none; cursor:pointer; font-size:12px; }
+@media (max-width: 560px) { .style-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 .dialog-head-copy { display: flex; flex-direction: column; gap: 2px; }
 .dialog-desc { font-size: 12.5px; color: var(--text-3); }
 .modal-icon {

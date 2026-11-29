@@ -5,6 +5,7 @@
  * - 种子语句去掉 FROM DUAL（SQLite 非法），幂等语义（WHERE NOT EXISTS）保留
  */
 import type Database from 'better-sqlite3'
+import { additionalStylePresets } from './additional-style-presets.js'
 
 export const sqliteSchemaStatements = [
   `CREATE TABLE IF NOT EXISTS dramas (
@@ -32,6 +33,7 @@ export const sqliteSchemaStatements = [
     title TEXT NOT NULL,
     content TEXT,
     script_content TEXT,
+    script_note TEXT,
     description TEXT,
     duration INTEGER DEFAULT 0,
     status TEXT DEFAULT 'draft',
@@ -56,6 +58,9 @@ export const sqliteSchemaStatements = [
     final_prompt TEXT,
     personality TEXT,
     image_url TEXT,
+    locked_image_url TEXT,
+    locked_appearance TEXT,
+    locked_styling TEXT,
     voice_audio_url TEXT,
     voice_audio_name TEXT,
     reference_images TEXT,
@@ -383,6 +388,11 @@ const UPGRADE_SQL = 'UPDATE style_presets SET "name" = ?, "prompt" = ?, "descrip
 const REMOVE_SQL = 'DELETE FROM style_presets WHERE "value" = ? AND "prompt" = ?'
 
 export function initSqliteSchema(sqlite: Database.Database) {
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS asset_library (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, category TEXT NOT NULL, image_url TEXT NOT NULL, sha256 TEXT NOT NULL UNIQUE, source TEXT, created_at TEXT NOT NULL)`)
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS voice_library (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, provider TEXT NOT NULL, voice_id TEXT NOT NULL, model TEXT NOT NULL, UNIQUE(provider,voice_id,model))`)
+  const seedVoice = sqlite.prepare('INSERT OR IGNORE INTO voice_library(name,provider,voice_id,model) VALUES (?,?,?,?)')
+  for (const [name, voiceId] of [['少女','female-shaonv'],['御姐','female-yujie'],['青涩青年','male-qn-qingse'],['精英青年','male-qn-jingying']]) seedVoice.run(name, 'minimax', voiceId, 'speech-2.6-hd')
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS asset_library_bindings (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL REFERENCES asset_library(id), target_type TEXT NOT NULL, target_id INTEGER NOT NULL, created_at TEXT NOT NULL, UNIQUE(asset_id, target_type, target_id))`)
   sqlite.exec(`CREATE TABLE IF NOT EXISTS creative_profiles (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, modules TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`)
   sqlite.exec(`CREATE TABLE IF NOT EXISTS drama_creative_profiles (drama_id INTEGER PRIMARY KEY, profile_id INTEGER NOT NULL)`)
   const profileColumns = new Set((sqlite.prepare('PRAGMA table_info(creative_profiles)').all() as { name: string }[]).map(c => c.name))
@@ -392,6 +402,8 @@ export function initSqliteSchema(sqlite: Database.Database) {
   for (const statement of sqliteSchemaStatements) {
     sqlite.exec(statement)
   }
+  const episodeColumns = new Set((sqlite.prepare('PRAGMA table_info(episodes)').all() as { name: string }[]).map(c => c.name))
+  if (!episodeColumns.has('script_note')) sqlite.exec('ALTER TABLE episodes ADD COLUMN script_note TEXT')
   const styleColumns = new Set((sqlite.prepare('PRAGMA table_info(style_presets)').all() as { name: string }[]).map(c => c.name))
   if (!styleColumns.has('negative_prompt')) sqlite.exec('ALTER TABLE style_presets ADD COLUMN negative_prompt TEXT')
   // 兼容已安装的桌面版；仅增加任务恢复元数据，不改写历史生成结果。
@@ -401,13 +413,13 @@ export function initSqliteSchema(sqlite: Database.Database) {
   }
   // 角色音色由用户上传；旧库补充可空字段，不修改已有角色和图片。
   const characterColumns = new Set((sqlite.prepare('PRAGMA table_info(characters)').all() as { name: string }[]).map(c => c.name))
-  for (const name of ['voice_audio_url', 'voice_audio_name']) {
+  for (const name of ['voice_audio_url', 'voice_audio_name', 'locked_image_url', 'locked_appearance', 'locked_styling']) {
     if (!characterColumns.has(name)) sqlite.exec(`ALTER TABLE characters ADD COLUMN ${name} TEXT`)
   }
   const insertSeed = sqlite.prepare(SEED_SQL)
   const upgradeSeed = sqlite.prepare(UPGRADE_SQL)
   const removeSeed = sqlite.prepare(REMOVE_SQL)
-  for (const s of stylePresetSeeds) {
+  for (const s of [...stylePresetSeeds, ...additionalStylePresets]) {
     const ts = new Date().toISOString()
     insertSeed.run(s.name, s.value, s.prompt, s.description, s.sortOrder, ts, ts, s.value)
     const legacyPrompt = LEGACY_SEED_PROMPTS[s.value]

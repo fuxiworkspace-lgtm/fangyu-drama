@@ -3,8 +3,28 @@ import { and, eq, isNull, like, desc } from 'drizzle-orm'
 import { db, getInsertId, schema } from '../db/index.js'
 import { success, badRequest, notFound, created, now } from '../utils/response.js'
 import { toSnakeCase, toSnakeCaseArray } from '../utils/transform.js'
+import { getActiveConfigId } from '../services/ai.js'
 
 const app = new Hono()
+
+// 一次性创建项目和分集；失败时事务回滚，避免留下半成品。
+app.post('/import', async c => {
+  const body = await c.req.json()
+  if (typeof body.title !== 'string' || !body.title.trim()) return badRequest(c, '项目名称必填')
+  const episodes = body.episodes
+  if (!Array.isArray(episodes) || !episodes.length || episodes.length > 200 || episodes.some((ep: any) => typeof ep?.title !== 'string' || !ep.title.trim() || typeof ep?.content !== 'string' || !ep.content.trim())) return badRequest(c, '请确认每集的名称和内容，最多导入 200 集')
+  if (episodes.reduce((sum: number, ep: any) => sum + ep.content.length, 0) > 2000000) return badRequest(c, '剧本总长度不能超过 200 万字')
+  const imageConfigId = await getActiveConfigId('image')
+  const videoConfigId = await getActiveConfigId('video')
+  if (!imageConfigId || !videoConfigId) return badRequest(c, '请先在设置中心启用图片和视频生成配置，再导入剧本')
+  const ts = now()
+  const row = db.transaction(tx => {
+    const drama = tx.insert(schema.dramas).values({ title: body.title.trim(), style: body.style || '3d', aspectRatio: body.aspect_ratio || '16:9', status: 'draft', createdAt: ts, updatedAt: ts }).returning().get()
+    for (const [index, ep] of episodes.entries()) tx.insert(schema.episodes).values({ dramaId: drama.id, episodeNumber: index + 1, title: ep.title.trim(), content: ep.content, imageConfigId, videoConfigId, resolution: '720p', createdAt: ts, updatedAt: ts }).run()
+    return drama
+  })
+  return created(c, { ...toSnakeCase(row), imported_episodes: episodes.length })
+})
 
 // GET /dramas - List dramas
 app.get('/', async (c) => {

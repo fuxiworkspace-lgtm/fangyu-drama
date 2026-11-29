@@ -245,6 +245,7 @@ app.post('/test', async (c) => {
       url: probeUrl,
       message: isInputsVideo && resp.ok ? '模型列表接口和密钥已响应；请确认模型 ID 在列表内，且服务商支持 inputs 视频协议。此测试不会生成视频。'
         : isInputsVideo && [401,403].includes(resp.status) ? '站点已响应，但密钥无效或没有权限。'
+        : body.provider === 'openai' && resp.ok ? '模型列表接口已响应；此测试未调用所选模型，不能确认模型名称或生成权限。'
         : reachable
         ? (resp.ok ? '端点可访问，认证与路径基本正常' : '端点已响应，请根据状态码判断认证或路径是否正确')
         : '端点未按预期响应，请检查 Base URL 和代理前缀',

@@ -1,14 +1,17 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import http from 'node:http'
 import { eq } from 'drizzle-orm'
 import { Hono } from 'hono'
+import sharp from 'sharp'
 const dir=await fs.mkdtemp(path.join(os.tmpdir(),'inputs-video-flow-'))
 process.env.SQLITE_PATH=path.join(dir,'db.sqlite'); process.env.HUOBAO_DATA_DIR=dir; process.env.STORAGE_PATH=path.join(dir,'static'); process.env.MYSQL_AUTO_IMPORT='false'; delete process.env.PUBLIC_BASE_URL
-process.env.FFMPEG_BIN='/usr/bin/false';process.env.FFPROBE_BIN='/usr/bin/false'
+if (existsSync('/opt/homebrew/bin/ffmpeg')) process.env.FFMPEG_BIN='/opt/homebrew/bin/ffmpeg'
+if (existsSync('/opt/homebrew/bin/ffprobe')) process.env.FFPROBE_BIN='/opt/homebrew/bin/ffprobe'
 const {db,schema}=await import('../src/db/index.ts')
 const {generateVideo}=await import('../src/services/generation.ts')
 const configRoutes=(await import('../src/routes/aiConfigs.ts')).default
@@ -47,4 +50,34 @@ test('local references require a public address before submitting',async()=>{
   const before=requests.length
   await assert.rejects(generateVideo({prompt:'test',configId:config.id,referenceImageUrls:['static/uploads/ref.png']}),/PUBLIC_BASE_URL/)
   assert.equal(requests.length,before)
+})
+test('openai.fit uploads local image and voice before sending inputs', async () => {
+  await fs.mkdir(path.join(dir, 'static/uploads'), {recursive:true})
+  await sharp({create:{width:12,height:12,channels:3,background:'#cccccc'}}).png().toFile(path.join(dir,'static/uploads/ref.png'))
+  const samples=16000*2, wav=Buffer.alloc(44+samples*2)
+  wav.write('RIFF',0);wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(16000,24);wav.writeUInt32LE(32000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(samples*2,40)
+  await fs.writeFile(path.join(dir,'static/uploads/voice.wav'),wav)
+  const fit=db.insert(schema.aiServiceConfigs).values({serviceType:'video',provider:'video_inputs',name:'fit-mock',baseUrl:'https://openai.fit/v1',apiKey:'test',model:'["seedance 2.0 mini-OvO"]',createdAt:ts,updatedAt:ts}).returning().get()
+  const original=globalThis.fetch, uploads:string[]=[], sent:any[]=[]
+  globalThis.fetch=(async (input:any, init:any) => {
+    const url=String(input)
+    if (url==='https://openai.fit/v1/uploads') {
+      const media=JSON.parse(init.body).data_url
+      uploads.push(media.split(';')[0])
+      return new Response(JSON.stringify({url:`https://openai.fit/media/${uploads.length}`}),{status:200})
+    }
+    if (url==='https://openai.fit/v1/videos') {
+      sent.push(JSON.parse(init.body))
+      return new Response(JSON.stringify({error:'mock stop'}),{status:400})
+    }
+    throw new Error('Unexpected URL in test')
+  }) as typeof fetch
+  try {
+    const id=await generateVideo({prompt:'test',configId:fit.id,referenceImageUrls:['static/uploads/ref.png'],referenceAudioUrls:['static/uploads/voice.wav']})
+    let row:any
+    for(let i=0;i<100;i++){row=db.select().from(schema.sysTask).where(eq(schema.sysTask.id,id)).get();if(row.status==='failed')break;await new Promise(r=>setTimeout(r,20))}
+    assert.equal(row.status,'failed')
+    assert.deepEqual(uploads,['data:image/png','data:audio/wav'])
+    assert.deepEqual(sent[0].content.slice(1).map((x:any)=>[x.role,x[x.type].url]),[['reference_image','https://openai.fit/media/1'],['reference_audio','https://openai.fit/media/2']])
+  } finally { globalThis.fetch=original }
 })

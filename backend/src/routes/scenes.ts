@@ -1,3 +1,4 @@
+import { libraryReferences, combineLibraryReferences } from '../services/library-references.js'
 import { Hono } from 'hono'
 import { and, eq } from 'drizzle-orm'
 import { db, getInsertId, schema } from '../db/index.js'
@@ -87,7 +88,8 @@ app.post('/:id/generate-image', async (c) => {
   try {
     logTaskStart('SceneImage', 'generate', { sceneId: id, episodeId: ep.id, dramaId: scene.dramaId, location: scene.location })
     await db.update(schema.scenes).set({ status: 'processing', updatedAt: now() }).where(eq(schema.scenes.id, id))
-    const genId = await generateImage({ sceneId: id, dramaId: scene.dramaId, prompt, model: body.model, configId: body.config_id ?? ep.imageConfigId ?? undefined })
+    const combined = combineLibraryReferences(prompt, [], libraryReferences('scene', id), 'scene')
+    const genId = await generateImage({ sceneId: id, dramaId: scene.dramaId, prompt: combined.prompt, referenceImages: combined.images, model: body.model, configId: body.config_id ?? ep.imageConfigId ?? undefined })
     logTaskSuccess('SceneImage', 'generate', { sceneId: id, generationId: genId })
     return success(c, { image_generation_id: genId })
   } catch (err: any) {

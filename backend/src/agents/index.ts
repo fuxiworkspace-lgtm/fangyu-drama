@@ -360,12 +360,18 @@ function buildInstructions(type: string) {
   return async ({ requestContext }: { requestContext?: RequestContext }) => {
     const defaults = DEFAULT_PROMPTS[type]
     const lang = getContentLanguageFromRC(requestContext)
+    const appearanceInstructions = ['storyboard_breaker', 'prompt_generator'].includes(type)
+      ? '对于 read_storyboard_context 中 appearance_locked 为 true 的角色，appearance 和 styling 是已确认的定妆，分镜与视频提示词必须沿用其人物外貌、发型、体态及服装，不得擅自更换；镜头动作和表情可随剧情改变。' : ''
+    const scriptAppearanceInstructions = type === 'extractor'
+      ? '人物造型必须以本集剧本中明确的身份、场景、外貌和服装为依据。剧本未写明的细节，只按角色身份、时代与场景补充合理的一套具体造型，不要编造成剧本明确规定；不要用“或”提供多个互斥穿搭。已确认的定妆不可被重新提取悄悄替换。'
+      : type === 'prompt_generator'
+        ? '生成角色定妆提示词前，先调用 read_characters，结合目标角色 episode_script_excerpt、角色身份与 appearance、styling。剧本明确的服装及场景优先；缺失细节只做符合身份和剧情的一套具体设定，避免“或”及互相冲突的服装。角色已锁定时，以 locked_appearance 和 locked_styling 为已确认定妆，除非用户主动要求更换。项目画风只影响摄影和美术，不能把所有角色都改成同一种服装。角色定妆用于后续漫剧，所有视图应是同一角色和同一套服装。不要更改剧本中明确的人物身份或服装。' : ''
     const profile = requestContext?.get('creativeProfile' as never) as CreativeProfile | undefined
     if (profile) {
       const module = profile.modules[type]
       if (!module) throw new Error(`创作角色「${profile.name}」缺少 ${type} 配置`)
       const guideBlock = formatGuide(profile.guide || {})
-      return [module.prompt, guideBlock, ...module.skills.map(s => `## Skill: ${s.name}\n${s.content}`), getVoiceReferenceInstructions(type, lang), buildLanguageDirective(lang)].filter(Boolean).join('\n\n')
+      return [module.prompt, guideBlock, ...module.skills.map(s => `## Skill: ${s.name}\n${s.content}`), getVoiceReferenceInstructions(type, lang), appearanceInstructions, scriptAppearanceInstructions, buildLanguageDirective(lang)].filter(Boolean).join('\n\n')
     }
     const promptFile = await loadAgentPromptFile(type, lang)
     const baseInstructions = promptFile?.instructions || defaults.instructions
@@ -373,7 +379,7 @@ function buildInstructions(type: string) {
     const languageDirective = buildLanguageDirective(lang)
     const voiceInstructions = getVoiceReferenceInstructions(type, lang)
     const defaultGuide = requestContext?.get('defaultGuide' as never) as Record<string, string> | undefined
-    return [baseInstructions, formatGuide(defaultGuide || {}), skillInstructions, voiceInstructions, languageDirective]
+    return [baseInstructions, formatGuide(defaultGuide || {}), skillInstructions, voiceInstructions, appearanceInstructions, scriptAppearanceInstructions, languageDirective]
       .filter(Boolean)
       .join('\n\n')
   }

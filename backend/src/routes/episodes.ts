@@ -57,12 +57,13 @@ app.put('/:id', async (c) => {
   const id = Number(c.req.param('id'))
   const body = await c.req.json()
 
-  const allowed = ['content', 'script_content', 'title', 'description', 'status', 'resolution']
+  const allowed = ['content', 'script_content', 'script_note', 'title', 'description', 'status', 'resolution']
   const updates: Record<string, any> = {}
   for (const key of allowed) {
     if (key in body) updates[key] = body[key]
   }
   if (Object.keys(updates).length === 0) return badRequest(c, '没有可更新的字段')
+  if ('script_note' in updates && updates.script_note !== null && typeof updates.script_note !== 'string') return badRequest(c, '剧本生成备注必须是文本')
   if ('resolution' in updates && !['480p', '720p', '768p', '1080p', '2k'].includes(updates.resolution)) {
     return badRequest(c, 'resolution 只支持 480p / 720p / 768p / 1080p / 2k')
   }
@@ -74,6 +75,7 @@ app.put('/:id', async (c) => {
   // Map snake_case to camelCase for drizzle
   const drizzleUpdates: Record<string, any> = { updatedAt: now() }
   if ('content' in updates) drizzleUpdates.content = updates.content
+  if ('script_note' in updates) drizzleUpdates.scriptNote = updates.script_note
   if ('script_content' in updates) drizzleUpdates.scriptContent = updates.script_content
   if ('title' in updates) drizzleUpdates.title = updates.title
   if ('description' in updates) drizzleUpdates.description = updates.description

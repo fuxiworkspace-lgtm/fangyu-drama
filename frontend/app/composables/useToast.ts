@@ -41,6 +41,8 @@ export function mapError(err: unknown, opts?: { fallback?: string }): string {
   const msg = messageOf(err).trim()
   if (!msg) return opts?.fallback ? t(opts.fallback) : t('errors.unknown')
 
+  if (/supported API model names are/i.test(msg) && /deepseek-flash/i.test(msg)) return '模型名称不受支持：请在官方 DeepSeek 配置中使用 deepseek-flash 或 deepseek-v4-pro。'
+  if (/no available channel for model/i.test(msg)) return '所选模型当前没有可用通道，请核对模型名称及服务商权限。'
   if (NETWORK_RE.test(msg)) return t('errors.network')
   if (err instanceof SyntaxError || NONJSON_RE.test(msg)) return t('errors.server')
   if (MODERATION_RE.test(msg)) return t('errors.moderation')

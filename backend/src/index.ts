@@ -13,6 +13,7 @@ import scenes from './routes/scenes.js'
 import characters from './routes/characters.js'
 import tasks from './routes/tasks.js'
 import upload from './routes/upload.js'
+import assetLibrary from './routes/asset-library.js'
 import aiConfigs, { aiProviders } from './routes/aiConfigs.js'
 import stylePresets from './routes/stylePresets.js'
 import prompts from './routes/prompts.js'
@@ -58,6 +59,7 @@ api.route('/scenes', scenes)
 api.route('/characters', characters)
 api.route('/tasks', tasks)
 api.route('/upload', upload)
+api.route('/asset-library', assetLibrary)
 api.route('/ai-configs', aiConfigs)
 api.route('/ai-providers', aiProviders)
 api.route('/style-presets', stylePresets)

@@ -36,6 +36,7 @@ export const api = {
 }
 
 export const dramaAPI = {
+  importScript: (data: any) => api.post('/dramas/import', data),
   list: () => api.get<{ items: any[] }>('/dramas'),
   get: (id: number) => api.get(`/dramas/${id}`),
   create: (data: any) => api.post('/dramas', data),
@@ -69,8 +70,10 @@ export const characterAPI = {
   removeVoice: (id: number) => api.del<CharacterVoice>(`/characters/${id}/voice`),
   create: (data: any) => api.post('/characters', data),
   update: (id: number, data: any) => api.put(`/characters/${id}`, data),
-  updateReferences: (id: number, action: 'add' | 'remove', paths: string[]) => api.post(`/characters/${id}/reference-images`, { action, paths }),
+  updateReferences: (id: number, action: 'add' | 'remove', paths: string[], setPreview = true) => api.post(`/characters/${id}/reference-images`, { action, paths, set_preview: setPreview }),
+  setAppearanceLock: (id: number, action: 'lock' | 'unlock', expectedImageUrl?: string, appearance?: string, styling?: string) => api.post(`/characters/${id}/appearance-lock`, { action, expected_image_url: expectedImageUrl, expected_appearance: appearance, expected_styling: styling }),
   del: (id: number) => api.del(`/characters/${id}`),
+  rewritePortrait: (id: number, data: any) => api.post(`/characters/${id}/rewrite-portrait`, data),
   generatePrompt: (id: number, episodeId: number, force = false, textModel?: string, textConfigId?: number) => api.post(`/characters/${id}/generate-prompt`, { episode_id: episodeId, force, text_model: textModel || undefined, text_config_id: textConfigId || undefined }),
   generateImage: (id: number, episodeId: number, model?: string, configId?: number, textModel?: string, textConfigId?: number) => api.post(`/characters/${id}/generate-image`, { episode_id: episodeId, model: model || undefined, config_id: configId || undefined, text_model: textModel || undefined, text_config_id: textConfigId || undefined }),
   batchImages: (ids: number[], episodeId: number, model?: string, configId?: number, textModel?: string, textConfigId?: number) => api.post('/characters/batch-generate-images', { character_ids: ids, episode_id: episodeId, model: model || undefined, config_id: configId || undefined, text_model: textModel || undefined, text_config_id: textConfigId || undefined }),
@@ -129,9 +132,25 @@ async function uploadReq<T = any>(path: string, file: File): Promise<T> {
 }
 
 export const uploadAPI = {
+  scriptDocx: (f: File) => uploadReq<{ text: string }>('/upload/script-docx', f),
   image: (f: File) => uploadReq<{ url: string; path: string }>('/upload/image', f),
   video: (f: File) => uploadReq<{ url: string; path: string }>('/upload/video', f),
   audio: (f: File) => uploadReq<{ url: string; path: string }>('/upload/audio', f),
+}
+export const assetLibraryAPI = {
+  list: () => api.get<any[]>('/asset-library'),
+  voices: () => api.get<any[]>('/asset-library/voices'),
+  voiceServices: () => api.get<any[]>('/asset-library/voice-services'),
+  addVoice: (voice: {name:string; provider:string; voice_id:string; model:string}) => api.post('/asset-library/voices', voice),
+  bindings: (type: string, id: number) => api.get<any[]>(`/asset-library/bindings?type=${encodeURIComponent(type)}&target_id=${id}`),
+  bind: (assetId: number, type: string, id: number) => api.post('/asset-library/bindings', { asset_id: assetId, target_type: type, target_id: id }),
+  unbind: (id: number) => api.del(`/asset-library/bindings/${id}`),
+  upload: async (file: File, name: string, category: string, source = '') => {
+    const data = new FormData(); data.append('file', file); data.append('name', name); data.append('category', category); data.append('source', source)
+    const resp = await fetch(`${BASE}/asset-library`, { method: 'POST', body: data }); const result = await resp.json()
+    if (!resp.ok) throw new Error(result.message || '上传失败')
+    return result.data
+  },
 }
 export const mergeAPI = {
   merge: (epId: number, storyboardIds?: number[]) => api.post(`/merge/episodes/${epId}/merge`, storyboardIds?.length ? { storyboard_ids: storyboardIds } : {}),

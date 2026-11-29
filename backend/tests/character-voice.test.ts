@@ -148,4 +148,74 @@ test('request logging preserves the upload stream and omits audio contents', asy
   } finally { logger.mock.restore() }
 })
 
+test('Doubao 3.0 binds complete audio and rejects incomplete streams or provider errors', async t => {
+  const char = character()
+  const payload = { provider: 'volcengine', api_key: 'test-key', voice_id: 'test-voice', model: 'doubao-seed-tts-3.0', text: '你好' }
+  const call = () => app.request(`/characters/${char.id}/voice/synthesize`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+  const fetchMock = t.mock.method(globalThis, 'fetch', async (input: any, init: any) => {
+    assert.equal(String(input), 'https://voice.cn-beijing.volces.com/api/v3/text-to-speech/test-voice/streaming')
+    assert.equal(init.headers['X-Api-Key'], 'test-key')
+    return new Response([JSON.stringify({ event: 'audio', audio: Buffer.from('audio').toString('base64') }), JSON.stringify({ event: 'final', is_final: true, reason: 'TTS_STREAM_FINAL_REASON_CLOSED' })].join('\n'))
+  })
+  const successResponse = await call()
+  assert.equal(successResponse.status, 200)
+  const saved = row(char.id).voiceAudioUrl
+  assert.ok(saved)
+  fetchMock.mock.mockImplementation(async () => new Response(JSON.stringify({ event: 'audio', audio: 'YXVkaW8=' })))
+  assert.equal((await call()).status, 400)
+  assert.equal(row(char.id).voiceAudioUrl, saved)
+  fetchMock.mock.mockImplementation(async () => new Response(JSON.stringify({ event: 'error', error: { code: 'invalid_voice', message: '音色无权限', request_id: 'request-1' } }), { status: 403 }))
+  const failed = await call()
+  const error = await failed.json()
+  assert.equal(failed.status, 400)
+  assert.match(error.message, /invalid_voice.*音色无权限.*request-1/)
+  assert.equal(row(char.id).voiceAudioUrl, saved)
+})
+
+test('voice service uses enabled matching settings without exposing the key', async t => {
+  const char = character()
+  const config = db.insert(schema.aiServiceConfigs).values({serviceType:'speech',provider:'volcengine',name:'测试语音',baseUrl:'https://voice.cn-beijing.volces.com',apiKey:'private-test-key',model:JSON.stringify(['doubao-seed-tts-3.0']),isActive:true,createdAt:ts,updatedAt:ts}).returning().get()
+  const library = new Hono()
+  library.route('/assets', (await import('../src/routes/asset-library.ts')).default)
+  const listed = await (await library.request('/assets/voice-services')).text()
+  assert.match(listed, /测试语音/)
+  assert.doesNotMatch(listed, /private-test-key/)
+  const mocked = t.mock.method(globalThis, 'fetch', async (_: any, init: any) => {
+    assert.equal(init.headers['X-Api-Key'], 'private-test-key')
+    return new Response([JSON.stringify({event:'audio',audio:'YXVkaW8='}),JSON.stringify({event:'final',is_final:true,reason:'TTS_STREAM_FINAL_REASON_CLOSED'})].join('\n'))
+  })
+  const body = {config_id:config.id,provider:'volcengine',voice_id:'test',text:'你好'}
+  const invoke = (payload: any) => app.request(`/characters/${char.id}/voice/synthesize`, { method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload) })
+  assert.equal((await invoke(body)).status, 200)
+  assert.equal((await invoke({...body,provider:'minimax'})).status, 400)
+  db.update(schema.aiServiceConfigs).set({isActive:false}).where(eq(schema.aiServiceConfigs.id,config.id)).run()
+  assert.equal((await invoke(body)).status, 400)
+  assert.equal(mocked.mock.callCount(), 1)
+})
+
+test('official voice catalog exposes unique 3.0 IDs and classifications', async () => {
+  const library = new Hono()
+  library.route('/assets', (await import('../src/routes/asset-library.ts')).default)
+  const response = await library.request('/assets/voices')
+  const { data } = await response.json()
+  const official = data.filter((v: any) => v.source === '火山引擎官方目录')
+  assert.equal(official.length, 69)
+  assert.equal(new Set(official.map((v: any) => v.voice_id)).size, official.length)
+  assert.ok(official.every((v: any) => v.model === 'doubao-seed-tts-3.0' && v.categories.length && v.language && v.gender))
+})
+
+test('portrait rewrite returns a review draft without changing the saved character', async t => {
+  const char = character()
+  const ep = db.insert(schema.episodes).values({ dramaId: drama.id, episodeNumber: 1, title: '测试', createdAt: ts, updatedAt: ts }).returning().get()
+  const { mastra } = await import('../src/mastra/index.ts')
+  const agent = mastra.getAgent('prompt_generator')
+  t.mock.method(agent, 'generate', async (messages: any) => { assert.match(messages[0].content, /用户要求：日常服装/); assert.match(messages[0].content, /普通背心、无袖上衣等日常服装可以保留/); return ({ text: JSON.stringify({ appearance: '中性样貌', styling: '保留背心', final_prompt: '三视图' }) }) as any })
+  const response = await app.request(`/characters/${char.id}/rewrite-portrait`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ episode_id: ep.id, appearance: '未保存草稿', styling: '旧服装', feedback: '用户要求：日常服装' }) })
+  assert.equal(response.status, 200)
+  const result = await response.json()
+  assert.equal(result.data.appearance, '中性样貌')
+  assert.equal(row(char.id).appearance, '原外貌')
+  assert.equal(row(char.id).finalPrompt, null)
+})
+
 test.after(async () => { db.$client.close(); await fs.rm(root, { recursive: true, force: true }) })

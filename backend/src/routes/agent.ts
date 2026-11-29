@@ -9,7 +9,7 @@ import { runAgentRequest } from '../agents/run-agent.js'
 import { success, badRequest } from '../utils/response.js'
 import { logTaskError, logTaskPayload, logTaskProgress, logTaskStart, logTaskSuccess } from '../utils/task-logger.js'
 import { sqlite } from '../db/index.js'
-import { createDraft, finishDraft } from '../services/creative-versions.js'
+import { createDraft, finishDraft, storyboardDraftCount } from '../services/creative-versions.js'
 
 const app = new Hono()
 // 同一集的拆分会替换旧分镜；跨标签页也只能同时执行一个拆分请求。
@@ -81,9 +81,24 @@ app.post('/:type/chat', async (c) => {
   }
 
   try {
-    const result = await runAgentRequest(agent, agentType, message, requestContext)
+    let result
+    try {
+      result = await runAgentRequest(agent, agentType, message, requestContext)
+    } catch (error: any) {
+      // Only retry an empty preview on an explicitly transient provider failure.
+      // Never retry timeouts: the aborted provider may still be winding down.
+      const status = Number(error?.statusCode ?? error?.status ?? error?.cause?.statusCode)
+      const transient = [429, 500, 502, 503, 504].includes(status) || /ECONNRESET|EAI_AGAIN|ETIMEDOUT/i.test(String(error?.code || error?.cause?.code || ''))
+      if (agentType !== 'storyboard_breaker' || !draftId || storyboardDraftCount(draftId) || !transient) throw error
+      logTaskProgress('Agent', 'storyboard-retry', { episodeId: episode_id, status: status || undefined })
+      await new Promise(resolve => setTimeout(resolve, 2000))
+      result = await runAgentRequest(agent, agentType, message, requestContext)
+    }
     if (draftId) {
-      if (!finishDraft(draftId, (result as any).finishReason !== 'length')) return badRequest(c, '生成未完成或没有保存结果，正式内容未改变，请重试')
+      if (!finishDraft(draftId, (result as any).finishReason !== 'length')) {
+        const count = agentType === 'storyboard_breaker' ? storyboardDraftCount(draftId) : 0
+        return badRequest(c, count ? `生成未完成，已保留 ${count} 个未完成分镜，可在「草稿与历史」中查看；正式内容未改变。` : '生成未完成或没有保存结果，正式内容未改变，请重试')
+      }
     } else if (agentType === 'storyboard_breaker') {
       const count = sqlite.prepare('SELECT COUNT(*) AS n FROM storyboards WHERE episode_id = ? AND deleted_at IS NULL').get(episode_id) as { n: number }
       if (!count.n || !Number(requestContext.get('storyboardSavedCount') || 0)) throw new Error('模型请求已结束，但本次没有保存任何分镜。请检查文本模型的工具调用能力后重试。')
@@ -119,11 +134,13 @@ app.post('/:type/chat', async (c) => {
       draft_id: draftId,
     })
   } catch (err: any) {
+    const partialCount = draftId && agentType === 'storyboard_breaker' ? storyboardDraftCount(draftId) : 0
     if (draftId) finishDraft(draftId, false)
     const elapsed = ((performance.now() - startTime) / 1000).toFixed(1)
     logTaskError('Agent', agentType, { elapsedSeconds: elapsed, error: err.message })
     console.error(err.stack || err)
-    return badRequest(c, err.message || 'Agent 执行失败')
+    const reason = err.message || 'Agent 执行失败'
+    return badRequest(c, partialCount ? `${reason}。已保留 ${partialCount} 个未完成分镜，可在「草稿与历史」中查看；正式内容未改变。` : reason)
   } finally {
     if (agentType === 'storyboard_breaker') activeStoryboardEpisodes.delete(storyboardKey)
   }

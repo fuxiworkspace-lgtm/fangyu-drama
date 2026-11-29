@@ -98,11 +98,12 @@
         </div>
 
         <!-- ===== AI 服务配置 ===== -->
-        <div v-if="tab === 'ai'" class="settings-scroll">
+        <div v-if="tab === 'ai'" class="settings-scroll ai-settings">
           <div class="settings-head">
             <h2 class="settings-title">{{ t('settings.ai.title') }}</h2>
             <p class="settings-desc">{{ t('settings.ai.desc') }}</p>
           </div>
+          <div class="ai-overview">
           <section class="card quick-card">
             <div class="quick-card-head"><div class="setup-title">自定义 API 接入</div></div>
             <p class="setup-desc">选择服务类型，填写服务商协议、API 地址、密钥和模型名称。保存后可快速选择已保存的模型。</p>
@@ -112,13 +113,19 @@
             <div class="huobao-quick-models">
               <div class="setup-title">已保存的 API 配置</div>
               <p v-if="!cfgs.length" class="config-empty">暂无已保存的配置。添加后可在此快速选择默认模型。</p>
+              <div v-else class="hqm-grid">
               <div v-for="c in cfgs" :key="c.id" class="hqm-row">
-                <span class="hqm-label">{{ serviceMeta[c.service_type]?.label }}</span>
-                <span class="hqm-provider">{{ c.name || c.provider }}</span>
+                <div class="hqm-card-head">
+                  <span class="hqm-label">{{ serviceMeta[c.service_type]?.label }}</span>
+                  <span class="hqm-provider">{{ c.name || c.provider }}</span>
+                  <span v-if="!c.is_active" class="tag">{{ t('settings.common.disabled') }}</span>
+                </div>
                 <span class="config-sub mono">{{ c.base_url }}</span>
-                <span v-if="!c.is_active" class="tag">{{ t('settings.common.disabled') }}</span>
+                <div class="hqm-card-models">
                 <button v-for="m in c.model" :key="m" type="button" :class="['cfg-model-chip', { 'is-default': isDefaultModel(c.service_type, c, m) }]" @click="setDefaultModel(c.service_type, c, m)">{{ m }} <span v-if="isDefaultModel(c.service_type, c, m)">· 默认</span></button>
                 <button class="btn btn-ghost btn-sm" @click="startEditCfg(c)">编辑</button>
+                </div>
+              </div>
               </div>
             </div>
           </section>
@@ -140,6 +147,7 @@
               </button>
             </div>
           </section>
+          </div>
           <div class="sections">
             <section v-for="st in serviceTypes" :key="st.type" class="card svc-group">
               <div class="svc-group-head">
@@ -201,8 +209,9 @@
               </div>
               <button class="btn btn-ghost btn-sm ml-auto" @click="startAddStyle"><Plus :size="13" /> {{ t('common.add') }}</button>
             </div>
-            <div v-for="p in stylePresets" :key="p.id" class="config-row">
-              <div class="provider-badge style-badge"><Palette :size="15" /></div>
+            <div class="style-search"><input v-model="styleSearch" class="input" placeholder="搜索风格名称、标识或描述" aria-label="搜索风格" /></div>
+            <div v-for="p in displayedStyles" :key="p.id" class="config-row style-config-row">
+              <div class="style-thumbnail" :class="styleCategory(p)" aria-hidden="true"><span :style="stylePreview(p)"></span></div>
               <div class="config-main">
                 <div class="config-line">
                   <span class="config-name">{{ p.name }}</span>
@@ -221,6 +230,7 @@
               <button class="btn btn-danger btn-icon btn-sm" @click="styleToDelete = p"><Trash2 :size="13" /></button>
             </div>
             <p v-if="!stylePresets.length" class="config-empty">{{ t('settings.styles.empty') }}</p>
+            <p v-else-if="!displayedStyles.length" class="config-empty">没有找到匹配的风格</p>
           </section>
         </div>
 
@@ -482,8 +492,8 @@
     </div>
 
     <!-- AI Config Dialog -->
-    <div v-if="cfgDialog" class="overlay" @click.self="cfgDialog = false">
-      <form class="dialog config-dialog" @submit.prevent="saveCfg">
+    <div v-if="cfgDialog" class="overlay">
+      <form class="dialog config-dialog" @submit.prevent>
         <div class="dialog-head">
           <div>
             <div class="dialog-title">{{ cfgEditId ? t('settings.cfg.editTitle') : t('settings.cfg.addTitle', { type: serviceMeta[cfgForm.service_type].label }) }}</div>
@@ -572,7 +582,7 @@
             <div class="model-add-row">
               <input
                 v-model="modelInput" class="input" :placeholder="t('settings.cfg.modelPlaceholder')"
-                @keydown.enter.prevent="addModel"
+                @keydown.enter="onModelEnter"
                 @paste="onModelPaste"
               />
               <button type="button" class="btn btn-sm" :disabled="!modelInput.trim()" @click="addModel">{{ t('common.add') }}</button>
@@ -601,12 +611,12 @@
           </div>
         </div>
         <div class="dialog-foot">
-          <button type="button" class="btn btn-ghost test-draft-btn" :disabled="cfgTesting" @click="testDraftCfg">
+          <button v-if="cfgForm.service_type !== 'speech'" type="button" class="btn btn-ghost test-draft-btn" :disabled="cfgTesting" @click="testDraftCfg">
             <Loader2 v-if="cfgTesting" :size="12" class="animate-spin" />
             <span v-else>{{ t('settings.cfg.test') }}</span>
           </button>
           <button type="button" class="btn" @click="cfgDialog = false">{{ t('common.cancel') }}</button>
-          <button type="submit" class="btn btn-primary">{{ t('common.save') }}</button>
+          <button type="button" class="btn btn-primary" @click="saveCfg">{{ t('common.save') }}</button>
         </div>
       </form>
     </div>
@@ -733,6 +743,7 @@
 </template>
 
 <script setup>
+import { stylePreviewNames, stylePreview, styleCategory } from '~/utils/style-preview'
 import { Plus, Pencil, Trash2, FileText, ChevronDown, Check, Loader2, Bot, Cpu, Sparkles, Palette, ExternalLink, Star, HardDrive, Database, RefreshCw, Download, Languages, SunMoon, X } from 'lucide-vue-next'
 import BaseSelect from '~/components/BaseSelect.vue'
 import { toast } from 'vue-sonner'
@@ -778,6 +789,11 @@ const savedBaseUrls = computed(() => [...new Set([...dialogConfigs.value, ...dia
 const savedModelIds = computed(() => [...new Set([...dialogConfigs.value, ...dialogHistory.value].flatMap(c => Array.isArray(c.model) ? c.model : []).map(m => String(m).trim()).filter(Boolean))])
 // 模型标签编辑器：首位即默认模型；输入框支持回车添加、逗号/换行批量粘贴
 const modelInput = ref('')
+function onModelEnter(event) {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  addModel()
+}
 function addModel() {
   const names = modelInput.value.split(/[,，\n]/).map(s => s.trim()).filter(Boolean)
   for (const n of names) if (!cfgForm.models.includes(n)) cfgForm.models.push(n)
@@ -802,15 +818,21 @@ const serviceTypes = computed(() => [
   { type: 'text', label: t('common.serviceType.text') },
   { type: 'image', label: t('common.serviceType.image') },
   { type: 'video', label: t('common.serviceType.video') },
+  { type: 'speech', label: '语音' },
 ])
 const providers = ['gemini', 'openai', 'volcengine', 'minimax', 'aliyun']
-const providerSelectOptions = computed(() => (cfgForm.service_type === 'video' ? ['volcengine', 'minimax', 'aliyun', 'video_inputs'] : cfgForm.service_type === 'text' ? ['gemini', 'openai', 'volcengine'] : ['gemini', 'openai', 'volcengine']).map(p => ({ label: p === 'video_inputs' ? '通用视频 /v1/videos（inputs）' : p, value: p })))
+const providerSelectOptions = computed(() => (cfgForm.service_type === 'speech' ? ['volcengine', 'minimax'] : cfgForm.service_type === 'video' ? ['volcengine', 'minimax', 'aliyun', 'video_inputs'] : cfgForm.service_type === 'text' ? ['gemini', 'openai', 'volcengine'] : ['gemini', 'openai', 'volcengine']).map(p => ({ label: p === 'video_inputs' ? '通用视频 /v1/videos（inputs）' : p, value: p })))
 const serviceMeta = computed(() => ({
   text: { label: t('common.serviceType.text'), desc: t('settings.ai.meta.text') },
   image: { label: t('common.serviceType.image'), desc: t('settings.ai.meta.image') },
   video: { label: t('common.serviceType.video'), desc: t('settings.ai.meta.video') },
+  speech: { label: '语音', desc: '角色音色参考音频生成' },
 }))
 const providerPresets = {
+  speech: {
+    volcengine: { label: '豆包语音 3.0', baseUrl: 'https://voice.cn-beijing.volces.com', models: ['doubao-seed-tts-3.0'] },
+    minimax: { label: 'MiniMax 语音', baseUrl: 'https://api.minimaxi.com', models: ['speech-2.6-hd'] },
+  },
   text: {
     gemini: { label: 'Gemini 官方', baseUrl: 'https://generativelanguage.googleapis.com', models: ['gemini-3.8-flash', 'gemini-3.1-pro-preview', 'gemini-3-flash-preview'] },
     openai: { label: 'OpenAI 官方', baseUrl: 'https://api.openai.com', models: ['gpt-4.1'] },
@@ -1270,6 +1292,8 @@ async function saveSkill(id) {
 
 // ===== Style Presets =====
 const stylePresets = ref([])
+const styleSearch = ref('')
+const displayedStyles = computed(() => stylePresets.value.filter(p => `${p.name} ${p.value} ${p.description || ''}`.toLowerCase().includes(styleSearch.value.trim().toLowerCase())).sort((a, b) => Number(stylePreviewNames.has(b.value)) - Number(stylePreviewNames.has(a.value))))
 const styleDialog = ref(false)
 const styleEditId = ref(null)
 const styleForm = reactive({ name: '', value: '', prompt: '', negative_prompt: '', description: '', sort_order: 0 })
@@ -1551,8 +1575,8 @@ onBeforeUnmount(stopUsagePoll)
 .settings-scroll { height: 100%; overflow-y: auto; padding: 20px 28px 48px; animation: fadeUp 0.3s var(--ease-out); }
 /* 各分组卡片之间的间距（通用页内容语言/外观等） */
 .settings-scroll > .card + .card { margin-top: 14px; }
-/* 宽屏下内容列限宽居中，两侧留出呼吸空间 */
-.settings-scroll > * { max-width: 1080px; margin-left: auto; margin-right: auto; }
+/* 设置内容随工作区铺开，长内容允许收缩和换行。 */
+.settings-scroll > * { max-width: none; min-width: 0; }
 .settings-head { margin-bottom: 20px; }
 .settings-title { font-size: 22px; font-weight: 800; letter-spacing: -0.02em; }
 .settings-desc { font-size: 13px; color: var(--text-2); margin-top: 6px; }
@@ -1747,6 +1771,16 @@ onBeforeUnmount(stopUsagePoll)
 .svc-group-heading { min-width: 0; }
 .svc-group-title { font-size: 14px; font-weight: 700; color: var(--text-0); }
 .svc-group-sub { font-size: 11.5px; color: var(--text-3); margin-top: 2px; }
+.style-search { padding: 14px 20px; border-bottom: 1px solid var(--border); }
+.style-search .input { max-width: 380px; }
+.style-thumbnail { flex: 0 0 112px; width: 112px; aspect-ratio: 16 / 9; position: relative; overflow: hidden; border-radius: 8px; background: #26384a; }
+.style-thumbnail span { position: absolute; inset: 0; background-image: url('/style-gallery.png'); background-size: 200% 300%; background-position: 0 0; }
+.style-thumbnail.art-animation span { background-position: 100% 0; }
+.style-thumbnail.art-fantasy span { background-position: 0 50%; }
+.style-thumbnail.art-3d span { background-position: 100% 50%; }
+.style-thumbnail.art-ink span { background-position: 0 100%; }
+.style-thumbnail.art-watercolor span { background-position: 100% 100%; }
+.style-config-row .config-sub { max-width: 100%; }
 .config-row { display: flex; align-items: center; gap: 12px; padding: 12px 20px; }
 .config-row + .config-row { border-top: 1px solid var(--border); }
 .provider-badge {
@@ -1975,5 +2009,51 @@ onBeforeUnmount(stopUsagePoll)
   border-radius: 3px;
   background: var(--accent);
   transition: width 0.2s ease;
+}
+
+/* 设置工作区在不同窗口宽度下保持可读与可操作。 */
+.settings-scroll { box-sizing: border-box; overflow-x: hidden; padding: 28px 32px 48px; }
+.settings-head { max-width: 100%; }
+.hqm-row { min-width: 0; align-items: center; }
+.hqm-row .config-sub, .hqm-provider, .config-name, .svc-group-sub, .settings-desc { overflow-wrap: anywhere; }
+.hqm-provider { max-width: 100%; white-space: normal; }
+.template-row { flex-wrap: wrap; }
+.config-line { flex-wrap: wrap; }
+.cfg-model-chip { max-width: 100%; overflow-wrap: anywhere; text-align: left; }
+/* AI 服务以紧凑模块排列，随可用宽度自动换行。 */
+.ai-overview { display: grid; grid-template-columns: minmax(0, 3fr) minmax(230px, 1fr); gap: 16px; align-items: start; }
+.ai-overview > .card { min-width: 0; margin: 0; }
+.hqm-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 10px; }
+.hqm-grid .hqm-row { display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-2); }
+.hqm-card-head, .hqm-card-models { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.hqm-card-head .hqm-label { width: auto; }
+.hqm-card-models .btn { margin-left: auto; }
+.ai-settings .sections { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; margin-top: 16px; }
+.ai-settings .svc-group-head { flex-wrap: wrap; }
+.ai-settings .svc-group-heading { flex: 1 1 55%; }
+@media (max-width: 1200px) {
+  .ai-overview { grid-template-columns: 1fr; }
+}
+@media (max-width: 1000px) {
+  .settings-nav { width: 180px; }
+  .settings-scroll { padding: 22px 22px 40px; }
+}
+@media (max-width: 720px) {
+  .style-thumbnail { flex-basis: 88px; width: 88px; }
+  .ai-settings .sections { grid-template-columns: 1fr; }
+  .settings-layout { flex-direction: column; }
+  .settings-nav { box-sizing: border-box; width: 100%; padding: 8px 12px; border-right: 0; border-bottom: 1px solid var(--border); }
+  .nav-group { flex-direction: row; overflow-x: auto; gap: 4px; }
+  .nav-group-label { display: none; }
+  .nav-item { width: auto; flex-shrink: 0; white-space: nowrap; padding: 8px 10px; }
+  .settings-content { flex: 1; }
+  .settings-scroll { padding: 18px 16px 36px; }
+  .quick-card { padding: 16px; }
+  .config-row { flex-wrap: wrap; gap: 8px; padding: 12px 14px; }
+  .config-main { flex: 1 1 calc(100% - 52px); }
+  .svc-group-head { flex-wrap: wrap; padding: 12px 14px; }
+  .lang-picker { flex-wrap: wrap; }
+  .history-row { flex-wrap: wrap; }
+  .field-row { grid-template-columns: 1fr; }
 }
 </style>

@@ -1,3 +1,4 @@
+import { libraryReferences, combineLibraryReferences } from '../services/library-references.js'
 import { Hono } from 'hono'
 import { and, eq } from 'drizzle-orm'
 import { db, getInsertId, schema } from '../db/index.js'
@@ -116,7 +117,8 @@ app.post('/:id/generate-image', async (c) => {
   const prompt = finalPrompt || propImagePrompt(prop, stylePrompt)
   try {
     logTaskStart('PropImage', 'generate', { propId: id, episodeId: ep.id, dramaId: prop.dramaId })
-    const genId = await generateImage({ propId: id, dramaId: prop.dramaId, prompt, model: body.model, size: PROP_IMAGE_SIZE, configId: body.config_id ?? ep.imageConfigId ?? undefined })
+    const combined = combineLibraryReferences(prompt, [], libraryReferences('prop', id), 'prop')
+    const genId = await generateImage({ propId: id, dramaId: prop.dramaId, prompt: combined.prompt, referenceImages: combined.images, model: body.model, size: PROP_IMAGE_SIZE, configId: body.config_id ?? ep.imageConfigId ?? undefined })
     logTaskSuccess('PropImage', 'generate', { propId: id, generationId: genId })
     return success(c, { image_generation_id: genId })
   } catch (err: any) {

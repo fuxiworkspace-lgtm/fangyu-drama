@@ -7,7 +7,7 @@ import { and, desc, eq, gt, type SQL } from 'drizzle-orm'
 import fs from 'node:fs'
 import { getAbsolutePath } from '../utils/storage.js'
 import { downloadVideo, safeTaskError } from './video-download.js'
-import { isOpenAiFitUrl, prepareOpenAiFitImages } from './openai-fit-images.js'
+import { isOpenAiFitUrl, prepareOpenAiFitImages, prepareOpenAiFitAudio } from './openai-fit-images.js'
 import { prepareReferenceAudio, resolveReferenceAudioUrls } from './reference-audio.js'
 import { joinProviderUrl } from './adapters/url.js'
 import { getActiveConfig, getConfigById } from './ai.js'
@@ -146,8 +146,9 @@ export async function generateVideo(params: GenerateVideoParams): Promise<number
       : await getActiveConfig('video')
     if (!config) throw new Error('未配置视频模型，请先到「设置」页添加并启用 AI 服务')
 
+    const fitInputs = config.provider === 'video_inputs' && isOpenAiFitUrl(config.baseUrl)
     if (config.provider === 'video_inputs') {
-      const refs = [params.imageUrl, params.firstFrameUrl, params.lastFrameUrl, ...(params.referenceImageUrls || []), ...(params.referenceVideoUrls || []), ...(params.referenceAudioUrls || [])].filter((v): v is string => !!v)
+      const refs = (fitInputs ? [...(params.referenceVideoUrls || [])] : [params.imageUrl, params.firstFrameUrl, params.lastFrameUrl, ...(params.referenceImageUrls || []), ...(params.referenceVideoUrls || []), ...(params.referenceAudioUrls || [])]).filter((v): v is string => !!v)
       for (const ref of refs) {
         const resolved = resolvePublicMediaUrl(ref, 'file')
         if (!resolved || !/^https?:\/\//i.test(resolved)) throw new Error('通用视频接口的参考素材需要公网 URL；本地素材需配置 PUBLIC_BASE_URL')
@@ -157,7 +158,7 @@ export async function generateVideo(params: GenerateVideoParams): Promise<number
     const prompt = withNegativePrompt(params.prompt, await getDramaNegativePrompt(dramaId))
 
 
-    params.referenceAudioUrls = await prepareReferenceAudio(params.referenceAudioUrls, config.provider)
+    params.referenceAudioUrls = await prepareReferenceAudio(params.referenceAudioUrls, fitInputs ? 'minimax' : config.provider)
 
     const id = await createTask('video', config, {
       storyboardId: params.storyboardId,
@@ -276,12 +277,13 @@ async function processTask(id: number, config: AIConfig) {
       }))
     } else {
       const adapter = getVideoAdapter(config.provider)
-      const publicInputs = config.provider === 'video_inputs'
+      const fitInputs = config.provider === 'video_inputs' && isOpenAiFitUrl(config.baseUrl)
+      const publicInputs = config.provider === 'video_inputs' && !fitInputs
       let resolvedImageUrl = publicInputs ? resolvePublicMediaUrl(params.imageUrl, 'file') : await normalizeVideoReferenceUrl(params.imageUrl)
       let resolvedFirstFrameUrl = publicInputs ? resolvePublicMediaUrl(params.firstFrameUrl, 'file') : await normalizeVideoReferenceUrl(params.firstFrameUrl)
       let resolvedLastFrameUrl = publicInputs ? resolvePublicMediaUrl(params.lastFrameUrl, 'file') : await normalizeVideoReferenceUrl(params.lastFrameUrl)
       let resolvedReferenceImageUrls: string[] = publicInputs ? (params.referenceImageUrls || []).map((x: string) => resolvePublicMediaUrl(x, 'file')).filter((x: string | null): x is string => !!x) : await normalizeVideoReferenceUrls(params.referenceImageUrls)
-      if (config.provider === 'minimax' && isOpenAiFitUrl(config.baseUrl)) {
+      if ((config.provider === 'minimax' || fitInputs) && isOpenAiFitUrl(config.baseUrl)) {
         if ((params.referenceImageUrls || []).filter(Boolean).length !== resolvedReferenceImageUrls.length || (params.imageUrl && !resolvedImageUrl) || (params.firstFrameUrl && !resolvedFirstFrameUrl) || (params.lastFrameUrl && !resolvedLastFrameUrl)) throw new Error('参考图片读取失败，请检查素材文件后重试')
         const unique = [...new Set([resolvedFirstFrameUrl, resolvedImageUrl, resolvedLastFrameUrl, ...resolvedReferenceImageUrls].filter((v): v is string => !!v))]
         const hosted = await prepareOpenAiFitImages(unique, config.apiKey)
@@ -293,7 +295,8 @@ async function processTask(id: number, config: AIConfig) {
       }
       // 视频使用公网地址；短音色按厂商能力使用 data URL 或公网地址。
       const resolvedReferenceVideoUrls = resolvePublicMediaUrls(params.referenceVideoUrls, 'video')
-      const resolvedReferenceAudioUrls = await resolveReferenceAudioUrls(params.referenceAudioUrls, config.provider)
+      let resolvedReferenceAudioUrls = await resolveReferenceAudioUrls(params.referenceAudioUrls, fitInputs ? 'minimax' : config.provider)
+      if (fitInputs) resolvedReferenceAudioUrls = await prepareOpenAiFitAudio(resolvedReferenceAudioUrls, config.apiKey)
       const resolvedReferenceFileUrl = resolvePublicMediaUrl(params.referenceFileUrl, 'file')
       ;({ url, method, headers, body } = adapter.buildGenerateRequest(config, {
         id: record.id,

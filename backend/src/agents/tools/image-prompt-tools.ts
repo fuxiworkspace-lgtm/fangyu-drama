@@ -14,7 +14,8 @@ import { db, schema } from '../../db/index.js'
 import { eq } from 'drizzle-orm'
 import { now } from '../../utils/response.js'
 import { getDramaStylePrompt } from '../../services/style-preset.js'
-import { getDramaId } from '../context.js'
+import { getDramaId, getEpisodeId } from '../context.js'
+import { characterScriptExcerpt } from '../character-script-context.js'
 
 // ─── 角色提示词 ───────────────────────────────────────
 
@@ -28,6 +29,9 @@ const readCharacters = createTool({
     const chars = (await db.select().from(schema.characters)
       .where(eq(schema.characters.dramaId, dramaId)))
       .filter(c => !c.deletedAt)
+    const episodeId = getEpisodeId(context?.requestContext)
+    const episode = episodeId ? db.select().from(schema.episodes).where(eq(schema.episodes.id, episodeId)).get() : undefined
+    const script = episode?.dramaId === dramaId ? (episode.scriptContent || episode.content || '') : ''
     return {
       characters: chars.map(c => ({
         id: c.id,
@@ -36,6 +40,10 @@ const readCharacters = createTool({
         description: c.description || '',
         appearance: c.appearance || '',
         styling: c.styling || '',
+        locked_appearance: c.lockedImageUrl ? c.lockedAppearance : null,
+        locked_styling: c.lockedImageUrl ? c.lockedStyling : null,
+        appearance_locked: Boolean(c.lockedImageUrl),
+        episode_script_excerpt: characterScriptExcerpt(script, c.name),
         final_prompt: c.finalPrompt || '',
       })),
     }
@@ -57,7 +65,8 @@ const saveCharacterFinalPrompt = createTool({
     if (!c) return { error: 'Character not found' }
 
     const stylePrompt = await getDramaStylePrompt(dramaId)
-    const finalPrompt = stylePrompt ? `${stylePrompt}, ${prompt}` : prompt
+    const priority = '人物的脸、发型、体态与服装以本角色定妆设定和剧本为准；项目风格仅约束摄影与美术，不替角色擅自更换衣服。'
+    const finalPrompt = [stylePrompt, priority, prompt].filter(Boolean).join(', ')
     await db.update(schema.characters)
       .set({ finalPrompt, updatedAt: now() })
       .where(eq(schema.characters.id, character_id))

@@ -41,11 +41,17 @@ export function finishDraft(id: number, successful: boolean) {
   sqlite.prepare('UPDATE creative_versions SET state = ?, updated_at = ? WHERE id = ?').run(ready ? 'draft' : 'failed', stamp(), id)
   return ready
 }
+export function storyboardDraftCount(id: number) {
+  const version = get(id)
+  if (!version || version.kind !== 'storyboard') return 0
+  const shots = JSON.parse(version.payload).shots
+  return Array.isArray(shots) ? shots.length : 0
+}
 export function listVersions(episodeId: number, kind: Kind) {
   return (sqlite.prepare('SELECT * FROM creative_versions WHERE episode_id = ? AND kind = ? ORDER BY id DESC').all(episodeId, kind) as Version[]).map(v => ({ ...v, payload: JSON.parse(v.payload) }))
 }
 export function updateEpisodeWithScriptHistory(episodeId: number, updates: Record<string, any>) {
-  const columns = ['content', 'script_content', 'title', 'description', 'status', 'resolution'].filter(key => Object.hasOwn(updates, key))
+  const columns = ['content', 'script_content', 'script_note', 'title', 'description', 'status', 'resolution'].filter(key => Object.hasOwn(updates, key))
   return sqlite.transaction(() => {
     const current = captureCurrent(episodeId, 'script')
     const ts = stamp()

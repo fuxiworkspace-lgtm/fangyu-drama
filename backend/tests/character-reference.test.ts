@@ -92,3 +92,22 @@ test('six references are preserved, sent together, capped, and removable individ
   const saved = db.select().from(schema.characters).where(eq(schema.characters.id,char.id)).get()!
   assert.deepEqual(JSON.parse(saved.referenceImages!), paths.filter(p => p !== paths[2]))
 })
+test('locked appearance survives new image writeback and changes only when explicitly confirmed', async () => {
+  await call(`/characters/${char.id}`, 'PUT', {appearance:'清瘦', styling:'深色西服'})
+  const before = db.select().from(schema.characters).where(eq(schema.characters.id, char.id)).get()!
+  const expected = {expected_image_url:before.imageUrl, expected_appearance:before.appearance, expected_styling:before.styling}
+  const locked = await call(`/characters/${char.id}/appearance-lock`, 'POST', {action:'lock', ...expected})
+  assert.equal(locked.status, 200)
+  assert.equal(locked.json.data.locked_image_url, before.imageUrl)
+  await call(`/characters/${char.id}`, 'PUT', {image_url:'static/uploads/new-look.png', styling:'白衬衫'})
+  const afterUpdate = db.select().from(schema.characters).where(eq(schema.characters.id, char.id)).get()!
+  assert.equal(afterUpdate.lockedImageUrl, before.imageUrl)
+  assert.equal(afterUpdate.lockedStyling, '深色西服')
+  const stale = await call(`/characters/${char.id}/appearance-lock`, 'POST', {action:'lock', ...expected})
+  assert.equal(stale.status, 400)
+  const replace = await call(`/characters/${char.id}/appearance-lock`, 'POST', {action:'lock', expected_image_url:afterUpdate.imageUrl, expected_appearance:afterUpdate.appearance, expected_styling:afterUpdate.styling})
+  assert.equal(replace.json.data.locked_image_url, afterUpdate.imageUrl)
+  assert.equal(replace.json.data.locked_styling, '白衬衫')
+  const unlock = await call(`/characters/${char.id}/appearance-lock`, 'POST', {action:'unlock'})
+  assert.equal(unlock.json.data.locked_image_url, null)
+})

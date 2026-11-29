@@ -52,10 +52,11 @@ async function linkPropToEpisode(episodeId: number, propId: number) {
 // 「林小雨(女主)」、「林小雨 」）。归一化后做精确比较，命中即复用已有，不重复创建。
 function normalizeName(name: string): string {
   return (name || '')
-    .replace(/[（(][^（()）]*[）)]/g, '') // 去掉成对的中/英文括号内容（角色定位/别名）
+    .replace(/[（(]([^（()）]*)[）)]/g, (_match, detail: string) => /少年|青年|儿童|童年|幼年|中年|老年|成年|少女|老年期|少年期|青年期/.test(detail) ? detail : '') // 保留年龄阶段，其他定位说明用于去重
     .replace(/[（(].*$/, '')              // 兜底：未闭合括号从首个括号截断
     .replace(/[\s　]+/g, '')          // 去空白与全角空格
     .toLowerCase()
+    .replace(/^(.+?)(少年|青年|儿童|童年|幼年|中年|老年|成年|少女)(?:期)?$/, '$2$1')
     .trim()
 }
 
@@ -87,6 +88,7 @@ const readScriptForExtraction = createTool({
     if (!ep) return { error: 'Episode not found' }
     const content = ep.scriptContent || ep.content
     if (!content) return { error: 'Episode has no script content' }
+    context?.requestContext?.set('extractionScriptRead' as never, true as never)
     logTaskSuccess('ExtractTool', 'read-script', { episodeId, dramaId, scriptLength: content.length })
     return { script: content }
   },
@@ -205,12 +207,12 @@ const saveDedupCharacters = createTool({
       if (existing) {
         // 归一化命中：括号定位/别名等近名视作同一角色复用，避免重复创建
         if (matchedViaNorm) logTaskProgress('ExtractTool', 'save-characters-reuse', { episodeId, dramaId, extracted: char.name, reused: existing.name })
-        // 已存在：合并信息，保留 ID
+        // 已有角色可能包含手动调整和定妆，仅补空字段，避免重新提取覆盖。
         await db.update(schema.characters).set({
-          role: char.role || existing.role,
-          description: char.description || existing.description,
-          appearance: char.appearance || existing.appearance,
-          styling: char.styling || char.description || existing.styling,
+          role: existing.role || char.role || '',
+          description: existing.description || char.description || '',
+          appearance: existing.appearance || char.appearance || '',
+          styling: existing.styling || char.styling || char.description || '',
           updatedAt: ts,
         }).where(eq(schema.characters.id, existing.id))
         await linkCharToEpisode(episodeId, existing.id)
@@ -237,6 +239,7 @@ const saveDedupCharacters = createTool({
       message: `角色保存完成：新增 ${results.created}，合并更新 ${results.merged}`,
       ...results,
     }
+    context?.requestContext?.set('charactersSaved' as never, true as never)
     logTaskSuccess('ExtractTool', 'save-characters-complete', { episodeId, ...results })
     return payload
   },

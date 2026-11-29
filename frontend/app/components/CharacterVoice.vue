@@ -9,17 +9,16 @@
       </button>
       <input ref="fileInput" class="voice-file-input" type="file" accept=".mp3,.wav,.m4a,.aac,audio/mpeg,audio/wav,audio/mp4,audio/aac" :disabled="busy" :aria-label="t('characterVoice.upload')" @change="upload" />
     </div>
-    <button type="button" class="btn btn-sm" @click="showApi = !showApi">{{ showApi ? '收起音色 API' : '选择 API 音色' }}</button>
+    <button type="button" class="btn btn-sm" @click="toggleApi">{{ showApi ? '收起素材库音色' : '从素材库选择音色' }}</button>
     <div v-if="showApi" class="voice-api">
-      <label>服务商<select v-model="provider" class="input" @change="selectVoiceProvider"><option value="minimax">MiniMax</option><option value="volcengine">火山引擎</option></select></label>
-      <label>Base URL<input :value="voiceBaseUrl" class="input" readonly /></label>
-      <label>API Key<input v-model="apiKey" class="input" type="password" autocomplete="off" placeholder="输入语音服务 API Key" /></label>
-      <label v-if="provider === 'minimax'">选择音色<select v-model="voiceId" class="input"><option value="">自定义音色 ID</option><option value="female-shaonv">少女</option><option value="female-yujie">御姐</option><option value="male-qn-qingse">青涩青年</option><option value="male-qn-jingying">精英青年</option></select></label>
-      <label>音色 ID<input v-model="voiceId" class="input" placeholder="输入服务商音色 ID" /></label>
-      <label>语音模型<input v-model="speechModel" class="input" placeholder="例如 speech-2.6-hd" /></label>
+      <label>搜索音色<input v-model="voiceSearch" class="input" placeholder="搜索名称、语言或用途" /></label>
+      <label>素材库音色<select v-model="libraryVoice" class="input" @change="selectLibraryVoice"><option value="">请选择音色</option><option v-for="v in filteredVoices" :key="v.id" :value="String(v.id)">{{ v.name }} · {{ v.provider === 'minimax' ? 'MiniMax' : '豆包' }}</option></select></label>
+      <label v-if="matchingServices.length > 1">语音服务<select v-model="selectedService" class="input"><option v-for="service in matchingServices" :key="service.id" :value="String(service.id)">{{ service.name }}</option></select></label>
+      <p v-if="libraryVoice && !matchingServices.length" class="voice-hint">未找到该音色对应的语音服务，请先到 <NuxtLink to="/settings">设置 → AI 服务</NuxtLink> 添加并启用语音 API。</p>
+      <p v-else-if="libraryVoice" class="voice-hint">使用设置中配置的 {{ matchingServices.find(s => String(s.id) === selectedService)?.name }}。</p>
       <label>试听文本<textarea v-model="sampleText" class="input" maxlength="80" rows="2" /></label>
-      <p class="voice-hint">生成会调用语音服务并可能计费。生成后保存为角色参考音频，密钥不会保存。</p>
-      <button type="button" class="btn btn-sm" :disabled="busy || !apiKey.trim() || !voiceId.trim() || !sampleText.trim()" @click="synthesize">{{ busy ? '生成中…' : '生成并绑定音色' }}</button>
+      <p class="voice-hint">生成会调用语音服务并可能计费。生成后保存为角色参考音频。</p>
+      <button type="button" class="btn btn-sm" :disabled="busy || !selectedService || !voiceId.trim() || !sampleText.trim()" @click="synthesize">{{ busy ? '生成中…' : '生成并绑定音色' }}</button>
     </div>
     <template v-if="voiceUrl">
       <div class="voice-file-row">
@@ -38,7 +37,7 @@
 import { AudioLines, Loader2, Upload } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import { characterAPI, type CharacterVoice } from '~/composables/useApi'
+import { assetLibraryAPI, characterAPI, type CharacterVoice } from '~/composables/useApi'
 import { toastError } from '~/composables/useToast'
 
 const props = defineProps<{
@@ -55,26 +54,28 @@ const emit = defineEmits<{ updated: [id: number, voice: CharacterVoice] }>()
 const { t } = useI18n()
 const fileInput = ref<HTMLInputElement | null>(null)
 const showApi = ref(false)
+const voiceLibrary = ref<any[]>([])
+const voiceServices = ref<any[]>([])
+const voiceSearch = ref('')
+const selectedService = ref('')
+const libraryVoice = ref<number | string>('')
+const filteredVoices = computed(() => voiceLibrary.value.filter(v => `${v.name} ${v.voice_id} ${v.language || ''} ${(v.categories || []).join(' ')}`.toLowerCase().includes(voiceSearch.value.trim().toLowerCase())))
+const matchingServices = computed(() => voiceServices.value.filter(s => s.provider === provider.value))
+async function toggleApi() { showApi.value = !showApi.value; if (showApi.value) { try { [voiceLibrary.value, voiceServices.value] = await Promise.all([assetLibraryAPI.voices(), assetLibraryAPI.voiceServices()]); if (libraryVoice.value) selectLibraryVoice() } catch (e) { toastError(e) } } }
+function selectLibraryVoice() { const voice = voiceLibrary.value.find(v => String(v.id) === String(libraryVoice.value)); if (!voice) { selectedService.value = ''; voiceId.value = ''; return }; provider.value = voice.provider; voiceId.value = voice.voice_id; speechModel.value = voice.model; selectedService.value = String(matchingServices.value[0]?.id || '') }
 const provider = ref('minimax')
-const apiKey = ref('')
 const voiceId = ref('')
 const speechModel = ref('speech-2.6-hd')
-const voiceBaseUrl = computed(() => provider.value === 'minimax' ? 'https://api.minimaxi.com' : 'https://voice.cn-beijing.volces.com')
-function selectVoiceProvider() {
-  voiceId.value = ''
-  speechModel.value = provider.value === 'minimax' ? 'speech-2.6-hd' : 'doubao-seed-tts-3.0'
-}
 const sampleText = ref('你好，很高兴认识你。今天我们一起开始新的故事吧。')
 async function synthesize() {
   if (busy.value) return
   const id = props.character.id
   busyIds.value = [...busyIds.value, id]
   try {
-    const resp = await fetch(`/api/v1/characters/${id}/voice/synthesize`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ provider: provider.value, api_key: apiKey.value, voice_id: voiceId.value, model: speechModel.value, text: sampleText.value }) })
+    const resp = await fetch(`/api/v1/characters/${id}/voice/synthesize`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ provider: provider.value, config_id: Number(selectedService.value), voice_id: voiceId.value, model: speechModel.value, text: sampleText.value }) })
     const result = await resp.json()
     if (!resp.ok || result.code >= 400) throw new Error(result.message || '音色生成失败')
     emit('updated', id, result.data)
-    apiKey.value = ''
     toast.success('音色已生成并绑定，可点击播放试听')
   } catch (error) { toastError(error) }
   finally { busyIds.value = busyIds.value.filter(value => value !== id) }

@@ -27,7 +27,7 @@
             v-model="chatModel"
             :label="t('common.serviceType.text')"
             :options="textModelOptions"
-            :default-label="t('episode.model.defaultWith', { model: textModelOptions[0].model })"
+            :default-label="t('episode.model.defaultWith', { model: textModelOptions[0].model }) + (textModelMultiCfg ? ` · ${textModelOptions[0].configName}` : '')"
             :show-config="textModelMultiCfg"
           />
           <ModelSelect
@@ -35,7 +35,7 @@
             v-model="imageModel"
             :label="t('common.serviceType.image')"
             :options="imageModelOptions"
-            :default-label="t('episode.model.defaultWith', { model: imageModelOptions[0].model })"
+            :default-label="t('episode.model.defaultWith', { model: imageModelOptions[0].model }) + (imageModelMultiCfg ? ` · ${imageModelOptions[0].configName}` : '')"
             :show-config="imageModelMultiCfg"
           />
           <ModelSelect
@@ -43,7 +43,7 @@
             v-model="videoModel"
             :label="t('common.serviceType.video')"
             :options="videoModelOptions"
-            :default-label="t('episode.model.defaultWith', { model: videoModelOptions[0].model })"
+            :default-label="t('episode.model.defaultWith', { model: videoModelOptions[0].model }) + (videoModelMultiCfg ? ` · ${videoModelOptions[0].configName}` : '')"
             :show-config="videoModelMultiCfg"
           />
           <ModelSelect
@@ -175,7 +175,8 @@
             </div>
             <div class="toolbar-right">
               <span v-if="rawLen" class="char-count">{{ t('episode.script.charCount', { n: rawLen }) }}</span>
-              <button class="btn btn-sm" @click="saveRaw(); toast.success(t('episode.script.saved'))">
+              <button class="btn btn-sm" type="button" @click="uploadRawScript">上传原始内容</button>
+              <button class="btn btn-sm" @click="saveRawFromEditor">
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
                 {{ t('common.save') }}
               </button>
@@ -186,6 +187,11 @@
             v-model="localRaw"
             :placeholder="t('episode.script.rawPlaceholder')"
           />
+          <div class="script-note">
+            <label for="script-note-input">剧本生成备注 <span>可选</span></label>
+            <p>填写你对剧本格式、表达方式或改写的要求，生成剧本时会一并使用。</p>
+            <textarea id="script-note-input" v-model="localScriptNote" @blur="saveScriptNote" placeholder="例如：保留原文人物和事件，用简洁自然的对白呈现，突出人物情绪。" rows="3" />
+          </div>
         </div>
 
         <!-- Step 1: Rewrite -->
@@ -286,6 +292,7 @@
                 </button>
               </div>
             </div>
+            <div class="assets-workspace"><div class="assets-workspace-main">
             <div v-if="extractingTargets.length && !chars.length && !scenes.length && !propItems.length" class="step-loading">
               <Loader2 :size="24" class="animate-spin" style="color:var(--accent)" />
               <div class="loading-text">{{ t('episode.prod.extractingTypes', { types: extractingLabels }) }}</div>
@@ -360,6 +367,12 @@
                       </button>
                     </div>
                     <CharacterReferenceImages :character="c" :busy="isUploadingAsset('character', c.id)" @remove="removeCharacterReference(c.id, $event)" />
+                    <div v-if="characterPolicyFailure(c.id)" class="portrait-failure" @click.stop>
+                      <strong>形象生成未通过内容审核</strong>
+                      <span>可以根据反馈优化角色描述后再试。</span>
+                      <button type="button" class="btn btn-sm" @click.stop="openAssetDetail('character', c)">查看反馈并二次创作</button>
+                    </div>
+                    <CharacterAppearanceLock :character="c" @updated="refresh" />
                   </div>
                   <div class="asset-final-prompt" :title="c.final_prompt || c.finalPrompt || ''">
                     <span class="afp-label">{{ t('episode.asset.finalPromptTurnaround') }}</span>
@@ -485,6 +498,7 @@
             </div>
             <div v-else class="asset-props-empty">{{ t('episode.asset.propsEmpty') }}</div>
             </template>
+            </div><AssetLibraryPanel :characters="visualChars" :scenes="scenes" :props-items="propItems" @updated="refresh" /></div>
           </div>
 
           <!-- Sub: Video Production（分镜拆分 + 视频生成 合并） -->
@@ -812,12 +826,34 @@
                       </button>
                     </div>
                     <div v-else class="video-bound-refs-empty">{{ t('episode.inspector.noBoundRefs') }}</div>
+                    <label v-if="identityReferenceCandidates(selectedSb).length" class="identity-ref-option">
+                      <input v-model="videoIdentityStrengthen" type="checkbox" />
+                      同时使用上传的人物原照片加强身份一致性
+                    </label>
+                    <p v-if="videoIdentityStrengthen && identityReferenceCandidates(selectedSb).length" class="identity-ref-note">
+                      将把所选角色的原照片发送给当前视频服务；每个角色使用一张。
+                      <span v-if="identityReferenceEntries(selectedSb).length < identityReferenceCandidates(selectedSb).length">部分照片因参考图数量限制未加入。</span>
+                    </p>
+                    <div v-if="videoIdentityStrengthen && identityReferenceEntries(selectedSb).length" class="video-bound-refs">
+                      <button v-for="item in identityReferenceEntries(selectedSb)" :key="item.characterId" type="button" class="video-bound-ref" :title="`${item.name} · 上传的原照片`" @click="openImageViewer(assetImageSrc({ imageUrl: item.url }), `${item.name} 原照片`)">
+                        <img :src="thumbOf(assetImageSrc({ imageUrl: item.url }))" :alt="`${item.name} 原照片`" loading="lazy" @error="thumbFallback($event, assetImageSrc({ imageUrl: item.url }))" />
+                        <small>{{ item.name }} · 原照片</small>
+                      </button>
+                    </div>
                   </section>
                 </div>
 
                 <!-- 分镜时长 + 生成操作常驻底部：不随检查器内容滚动 -->
                 <div class="video-inspector-footer">
                   <section class="video-inspector-section video-params-card">
+                    <div v-if="isFitOvoModel" class="video-param-row">
+                      <span class="video-param-name">首帧</span>
+                      <span class="video-param-control">
+                        <button type="button" class="btn btn-sm" @click="selectVideoFirstFrame(selectedSb)">{{ firstFrameForShot(selectedSb) ? '更换首帧' : '选择首帧' }}</button>
+                        <button v-if="firstFrameForShot(selectedSb)" type="button" class="btn btn-sm" @click="clearVideoFirstFrame(selectedSb)">移除</button>
+                      </span>
+                    </div>
+                    <p v-if="isFitOvoModel && firstFrameForShot(selectedSb)" class="identity-ref-note">已选择首帧。本型号首帧不能与角色定妆图、其他参考图和音色混用，请使用包含目标角色形象的首帧；如提示词含 #音色，请先移除。</p>
                     <div class="video-param-row">
                       <span class="video-param-name">{{ t('episode.inspector.duration') }}</span>
                       <span class="video-param-control">
@@ -1164,9 +1200,27 @@
               </aside>
 
               <section class="asset-detail-editor-panel">
+                <CharacterLibraryReferences v-if="assetDetail.type === 'character'" :key="assetDetail.item.id" :character="assetDetail.item" @references-updated="updateCharacterReferences" />
+                <div v-if="assetDetail.type === 'character'" class="detail-reference-upload"><CharacterReferenceImages :character="assetDetail.item" :busy="isUploadingAsset('character', assetDetail.item.id)" @remove="removeCharacterReference(assetDetail.item.id, $event)" /><button type="button" class="btn btn-sm" :disabled="isUploadingAsset('character', assetDetail.item.id)" @click="uploadAssetImage('character', assetDetail.item.id)">上传其他人物参考图</button></div>
                 <div class="asset-detail-section-title">
                   <span>{{ t('episode.asset.editInfo') }}</span>
                   <span class="dim">{{ assetDetail.type === 'character' ? t('episode.asset.editHintChar') : assetDetail.type === 'prop' ? t('episode.asset.editHintProp') : t('episode.asset.editHintScene') }}</span>
+                </div>
+                <div v-if="assetDetail.type === 'character'" class="portrait-rewrite">
+                  <div v-if="characterPolicyFailure(assetDetail.item.id)" class="portrait-failure">
+                    <strong>上次生图被服务商内容审核拒绝</strong>
+                    <span>服务商没有指出具体词语；描述和参考图都可能影响审核。可先调整文字或检查参考图。</span>
+                    <details><summary>查看原始反馈</summary><p>{{ characterPolicyFailure(assetDetail.item.id).error_msg || characterPolicyFailure(assetDetail.item.id).errorMsg }}</p></details>
+                  </div>
+                  <label class="rewrite-feedback">改写要求或生成反馈（选填）<textarea v-model="portraitFeedback" class="textarea" rows="2" maxlength="1200" placeholder="例如：保留背心的款式和颜色，只弱化容易引起误判的细节" /></label>
+                  <button type="button" class="btn btn-sm" :disabled="rewritingPortrait" @click="rewritePortrait">{{ rewritingPortrait ? '正在改写…' : 'AI 二次创作 · 优化定妆描述' }}</button>
+                  <p>优先保留原有服装和角色特征，只轻微调整可能引起误判的表述。结果需确认并保存，不能保证通过所有服务商审核。</p>
+                  <div v-if="portraitRewrite" class="portrait-rewrite-preview">
+                    <strong>改写建议（尚未保存）</strong>
+                    <p>样貌：{{ portraitRewrite.appearance }}</p><p>妆造：{{ portraitRewrite.styling }}</p><p>提示词：{{ portraitRewrite.final_prompt }}</p>
+                    <button type="button" class="btn btn-sm" @click="applyPortraitRewrite">应用到编辑框</button>
+                    <button type="button" class="btn btn-sm" @click="portraitRewrite = null">放弃建议</button>
+                  </div>
                 </div>
 
                 <div v-if="assetDetail.type === 'prop'" class="asset-detail-edit-grid asset-detail-edit-grid--prop">
@@ -1287,7 +1341,8 @@
               <button
                 v-if="assetDetail.type === 'character'"
                 class="btn"
-                :disabled="isPendingCharImage(assetDetail.item.id)"
+                :disabled="isPendingCharImage(assetDetail.item.id) || assetPromptDirty || assetDetailDraft.appearance !== (assetDetail.item.appearance || '') || assetDetailDraft.styling !== (assetDetail.item.styling || '')"
+                title="修改后请先保存，再生成形象"
                 @click="genCharImg(assetDetail.item.id)"
               >
                 {{ assetImageSrc(assetDetail.item) ? t('episode.asset.regenPortrait') : (isPendingCharImage(assetDetail.item.id) ? t('episode.asset.generating') : t('episode.asset.genPortrait')) }}
@@ -1433,6 +1488,8 @@
             <div class="batch-video-row"><span>{{ t('episode.vid.confirmTotal') }}</span><strong>{{ t('episode.vid.confirmApprox', { n: batchVideoTotalDuration }) }}</strong></div>
             <div class="batch-video-row"><span>{{ t('episode.vid.confirmModel') }}</span><strong>{{ effectiveVideoModelLabel || t('episode.vid.defaultModel') }}</strong></div>
             <div class="batch-video-row"><span>{{ t('episode.vid.confirmResolution') }}</span><strong>{{ episodeResolutionLabel }}</strong></div>
+            <label class="batch-video-note"><input v-model="continuousVideo" type="checkbox" /> 连续生成：依次使用上一镜视频的尾帧衔接下一镜</label>
+            <p v-if="continuousVideo" class="batch-video-note">按镜头顺序逐个生成，任一镜失败或等待超时会停止。场景不同或未绑定场景时从新画面开始；生成期间请保持页面打开。首帧模式可能无法同时使用角色参考图或音色。</p>
             <p class="batch-video-note">{{ t('episode.vid.confirmNote') }}</p>
           </div>
           <footer class="dialog-foot">
@@ -1443,12 +1500,30 @@
       </div>
 
       <ConfirmDialog
+        :open="pendingRawUpload !== null"
+        variant="warning"
+        title="替换编辑区内容？"
+        message="上传的文本将替换当前编辑区内容。确认后还需要点击保存，才会更新本集原始内容。"
+        confirm-text="替换编辑区"
+        @confirm="applyRawUpload"
+        @cancel="pendingRawUpload = null"
+      />
+      <ConfirmDialog
         :open="assetDelete.open"
         :title="t('episode.delete.title', { type: assetDeleteTypeLabel })"
         :message="t('episode.delete.message', { type: assetDeleteTypeLabel, name: assetDeleteName })"
         :loading="assetDelete.loading"
         @confirm="confirmDeleteAsset"
         @cancel="assetDelete.open = false"
+      />
+      <ConfirmDialog
+        :open="videoRetryConfirmOpen"
+        variant="warning"
+        :title="t('episode.recovery.newGeneration')"
+        :message="t('episode.recovery.confirmNew')"
+        :confirm-text="t('common.confirm')"
+        @confirm="resolveVideoRetryConfirmation(true)"
+        @cancel="resolveVideoRetryConfirmation(false)"
       />
       <CreativeVersionDialog :open="versionDialog.open" :episode-id="epId" :kind="versionDialog.kind" :preferred-id="versionDialog.preferredId" @close="versionDialog.open = false" @applied="refresh" />
     </main>
@@ -1464,7 +1539,7 @@ import {
   Plus, X, ListTodo, CircleHelp,
 } from 'lucide-vue-next'
 import { api, dramaAPI, episodeAPI, storyboardAPI, characterAPI, sceneAPI, propAPI, taskAPI, mergeAPI, aiConfigAPI, uploadAPI } from '~/composables/useApi'
-import { characterReferencePaths } from '~/composables/characterReferences'
+import { characterReferencePaths, characterVideoImage } from '~/composables/characterReferences'
 import { startTour, autoTour } from '~/composables/useTour'
 import { useAgent } from '~/composables/useAgent'
 import { resolveTextModelSelection } from '~/utils/text-model-selection'
@@ -1495,8 +1570,23 @@ let panelRestored = !!storedPanel
 const panel = ref(['production', 'export'].includes(storedPanel?.panel) ? storedPanel.panel : 'script')
 const { running: rn, runningType: rt, run: runAgent } = useAgent()
 
-const localRaw = ref(''), localScript = ref('')
+const localRaw = ref(''), localScript = ref(''), localScriptNote = ref('')
+const pendingRawUpload = ref(null)
+function applyRawUpload() { if (pendingRawUpload.value === null) return; localRaw.value = pendingRawUpload.value; pendingRawUpload.value = null; toast.info('文本已载入编辑区，请检查后点击保存') }
+function uploadRawScript() {
+  pickFile('.txt,.md,.docx,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document', async file => {
+    const isWord = /\.docx$/i.test(file.name)
+    if (file.size > (isWord ? 5 : 2) * 1024 * 1024) { toast.error(isWord ? 'Word 文件不能超过 5 MB' : '文本文件不能超过 2 MB'); return }
+    try {
+      const text = isWord ? (await uploadAPI.scriptDocx(file)).text : new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+      if (!text.trim()) { toast.error('文件内容为空'); return }
+      pendingRawUpload.value = text
+      if (!localRaw.value.trim()) applyRawUpload()
+    } catch (error) { if (isWord) toastError(error); else toast.error('文件读取失败，请使用 UTF-8 编码的 TXT 或 Markdown 文件') }
+  })
+}
 const rawContent = computed(() => episode.value?.content || '')
+const scriptNote = computed(() => episode.value?.script_note ?? episode.value?.scriptNote ?? '')
 const scriptContent = computed(() => episode.value?.script_content || episode.value?.scriptContent || '')
 const versionDialog = reactive({ open: false, kind: 'script', preferredId: 0 })
 function openVersions(kind, preferredId = 0) { if (kind === 'script' && localScript.value !== scriptContent.value) { toast.warning('请先保存当前剧本修改'); return }; versionDialog.kind = kind; versionDialog.preferredId = preferredId; versionDialog.open = true }
@@ -1635,6 +1725,11 @@ const failedVideoMessages = ref({})
 // 任务列表面板：顶栏按钮触发的右侧抽屉,按集聚合 sys_task + video_merges
 const genTasks = ref([])
 const genMerges = ref([])
+function characterPolicyFailure(id) {
+  const task = genTasks.value.filter(t => t.type === 'image' && Number(t.character_id) === Number(id)).sort((a, b) => Number(b.id) - Number(a.id))[0]
+  if (!task || task.status !== 'failed') return null
+  return /content_policy_violation|内容审核|内容政策|安全策略|safety[_ -]?filter/i.test(`${task.error_code || ''} ${task.error_msg || task.errorMsg || ''}`) ? task : null
+}
 const taskDrawer = ref(false)
 let genTasksTimer = null
 
@@ -1666,6 +1761,12 @@ async function toggleExportDone() {
   }
 }
 const assetDetail = ref({ open: false, type: '', item: null })
+function updateCharacterReferences(id, references) {
+  const patch = { reference_images: references, referenceImages: references }
+  const target = chars.value.find(c => c.id === id)
+  if (target) Object.assign(target, patch)
+  if (assetDetail.value.type === 'character' && assetDetail.value.item?.id === id) Object.assign(assetDetail.value.item, patch)
+}
 function updateCharacterVoice(id, voice) {
   const patch = { ...voice, voiceAudioUrl: voice.voice_audio_url, voiceAudioName: voice.voice_audio_name }
   const character = chars.value.find(item => item.id === id)
@@ -1676,6 +1777,32 @@ const assetDetailDraft = ref({ appearance: '', styling: '', prompt: '', lighting
 // 最终提示词手动编辑：dirty 时才随保存提交，避免无修改保存误清空 Agent 生成的提示词
 const assetPromptDraft = ref('')
 const assetPromptDirty = ref(false)
+const portraitFeedback = ref('')
+const rewritingPortrait = ref(false)
+const portraitRewrite = ref(null)
+watch(() => [assetDetail.value.open, assetDetail.value.item?.id], () => { portraitRewrite.value = null })
+async function rewritePortrait() {
+  const item = assetDetail.value.item
+  if (!item?.id || rewritingPortrait.value) return
+  const id = item.id
+  rewritingPortrait.value = true
+  portraitRewrite.value = null
+  try {
+    const failure = characterPolicyFailure(id)
+    const feedback = [failure ? `图片服务反馈：${failure.error_msg || failure.errorMsg || '内容审核未通过'}` : '', portraitFeedback.value ? `用户要求：${portraitFeedback.value}` : ''].filter(Boolean).join('\n').slice(0, 1200)
+    const result = await characterAPI.rewritePortrait(id, { episode_id: epId.value, appearance: assetDetailDraft.value.appearance, styling: assetDetailDraft.value.styling, final_prompt: assetPromptDraft.value, feedback, text_model: chatModelOverride(), text_config_id: chatConfigId() })
+    if (assetDetail.value.open && assetDetail.value.item?.id === id) portraitRewrite.value = result
+  } catch (e) { toastError(e) } finally { rewritingPortrait.value = false }
+}
+function applyPortraitRewrite() {
+  if (!portraitRewrite.value) return
+  assetDetailDraft.value.appearance = portraitRewrite.value.appearance
+  assetDetailDraft.value.styling = portraitRewrite.value.styling
+  assetPromptDraft.value = portraitRewrite.value.final_prompt
+  assetPromptDirty.value = true
+  portraitRewrite.value = null
+  toast.info('已填入建议，请检查后点击保存修改，再生成形象')
+}
 const savingAssetDetail = ref(false)
 
 function isPendingCharImage(id) {
@@ -1703,6 +1830,7 @@ function openAssetDetail(type, item) {
   }
   assetPromptDraft.value = item.final_prompt || item.finalPrompt || ''
   assetPromptDirty.value = false
+  portraitFeedback.value = ''
 }
 
 function closeAssetDetail() {
@@ -2101,6 +2229,8 @@ function toggleVideoFilter(state) {
 const videoSelectMode = ref(false)
 const selectedVideoSbIds = ref([])
 const batchVideoConfirm = ref({ open: false, targets: [] })
+const continuousVideo = ref(false)
+const continuousVideoRunning = ref(false)
 
 function isVideoSbSelected(id) { return selectedVideoSbIds.value.includes(id) }
 function toggleVideoSbSelect(id) {
@@ -2175,15 +2305,14 @@ function configModels(cfg) {
   if (Array.isArray(raw)) return raw.filter(Boolean)
   try { const m = JSON.parse(raw); return Array.isArray(m) ? m.filter(Boolean) : [m].filter(Boolean) } catch { return [raw].filter(Boolean) }
 }
-// 汇总该类型全部启用配置的模型（按 厂商+模型 去重，按优先级排序），选中模型时连同所属配置一起调用
-// 选中值使用 'provider/model' 复合键：同名模型可能来自不同厂商（如中转站与官方），必须区分
+// 每个配置分别保留同名模型，避免不同 API 地址被合并。
 function collectModelOptions(cfgs) {
   const seen = new Set()
   const out = []
   const sorted = [...cfgs].filter(c => c.is_active).sort((a, b) => (b.priority || 0) - (a.priority || 0))
   for (const c of sorted) {
     for (const m of configModels(c)) {
-      const key = `${c.provider}/${m}`
+      const key = `${c.provider}/${m}::config:${c.id}`
       if (seen.has(key)) continue
       seen.add(key)
       out.push({ key, model: m, provider: c.provider, configId: c.id, configName: c.name || c.provider })
@@ -2195,7 +2324,7 @@ function collectModelOptions(cfgs) {
 function bareModelName(key) {
   if (!key) return ''
   const i = key.indexOf('/')
-  return i >= 0 ? key.slice(i + 1) : key
+  return (i >= 0 ? key.slice(i + 1) : key).replace(/::config:\d+$/, '')
 }
 function ownerConfigId(options, key) {
   return key ? (options.find(o => o.key === key)?.configId || undefined) : undefined
@@ -2217,6 +2346,13 @@ const selectedVideoConfig = computed(() => {
 })
 const isOpenAiFit = computed(() => {
   try { return selectedVideoConfig.value?.provider === 'minimax' && new URL(selectedVideoConfig.value?.base_url || selectedVideoConfig.value?.baseUrl || '').hostname.toLowerCase() === 'openai.fit' } catch { return false }
+})
+const isFitOvoModel = computed(() => {
+  try {
+    return selectedVideoConfig.value?.provider === 'video_inputs'
+      && new URL(selectedVideoConfig.value?.base_url || selectedVideoConfig.value?.baseUrl || '').hostname.toLowerCase() === 'openai.fit'
+      && /^seedance 2\.0 (mini|fast)-OvO(?:-Pack)?$/i.test(bareModelName(videoModel.value) || configModels(selectedVideoConfig.value)[0] || '')
+  } catch { return false }
 })
 const isOpenAiFitH3 = computed(() => isOpenAiFit.value && /^minimax[ -]h3$/i.test(bareModelName(videoModel.value) || configModels(selectedVideoConfig.value)[0] || ''))
 const isWan3Video = computed(() => selectedVideoConfig.value?.provider === 'aliyun'
@@ -2246,6 +2382,7 @@ function openBatchVideoConfirm(pool) {
   batchVideoConfirm.value = { open: true, targets }
 }
 function batchVideos() {
+  if (continuousVideoRunning.value) { toast.warning('连续生成正在进行中'); return }
   // 选择模式且有勾选 → 仅所选（允许重出已完成镜头）；否则全部未完成（待生成+失败）
   const useSelection = videoSelectMode.value && selectedVideoSbIds.value.length
   const pool = useSelection
@@ -2256,10 +2393,39 @@ function batchVideos() {
 async function retryFailedVideos() {
   await Promise.allSettled(sbs.value.filter(sb => canRecoverVideo(sb.id)).map(recoverVideo))
 }
-function confirmBatchVideos() {
+async function confirmBatchVideos() {
   const targets = [...batchVideoConfirm.value.targets]
+  const chain = continuousVideo.value
+  if (chain) {
+    if (!(isFitOvoModel.value || isWan3Video.value || selectedVideoConfig.value?.provider === 'minimax')) { toast.error('当前视频服务尚未接通首帧模式，无法连续生成'); return }
+    const indexes = targets.map(s => sbs.value.findIndex(x => x.id === s.id))
+    if (indexes.some((n, i) => n < 0 || (i > 0 && n !== indexes[i - 1] + 1))) { toast.error('连续生成请选择顺序相邻的镜头'); return }
+  }
   batchVideoConfirm.value = { open: false, targets: [] }
   if (!targets.length) return
+  if (chain) {
+    continuousVideoRunning.value = true
+    toast.info('开始按顺序连续生成，请保持页面打开')
+    try { for (let i = 0; i < targets.length; i++) {
+      let frame = ''
+      const current = targets[i]
+      const index = sbs.value.findIndex(s => s.id === current.id)
+      const prev = i > 0 ? targets[i - 1] : sbs.value[index - 1]
+      const previousScene = prev?.scene_id ?? prev?.sceneId
+      const currentScene = current.scene_id ?? current.sceneId
+      if (prev && previousScene && currentScene && previousScene === currentScene) {
+        if (!getVideoUrl(prev)) { toast.error('上一镜头尚无完成的视频，连续生成已停止'); return }
+        try { frame = (await api.post(`/storyboards/${prev.id}/tail-frame`)).path }
+        catch (e) { toastError(e); toast.error('连续生成已停止，后续镜头未提交'); return }
+      }
+      const ok = await genVid(current, { silent: true, wait: true, firstFrame: frame, chain: true })
+      if (!ok) { toast.error('连续生成已停止，后续镜头未提交'); return }
+    }
+    toast.success('连续生成完成')
+    if (videoSelectMode.value) toggleVideoSelectMode()
+    } finally { continuousVideoRunning.value = false }
+    return
+  }
   const ids = targets.map(s => s.id)
   targets.forEach(sb => genVid(sb, { silent: true }))
   toast.success(t('episode.vid.batchStarted', { n: ids.length }))
@@ -2281,7 +2447,7 @@ function pruneStaleModel(modelRef, optionsRef) {
     if (!modelRef.value || !opts.length) return
     if (opts.some(o => o.key === modelRef.value)) return
     // 旧版本地存储只有裸模型名：能对上则升级为复合键，对不上回退默认
-    const legacy = opts.filter(o => o.model === modelRef.value)
+    const legacy = opts.filter(o => o.model === modelRef.value || `${o.provider}/${o.model}` === modelRef.value)
     modelRef.value = legacy.length ? legacy[0].key : ''
   }, { immediate: true })
 }
@@ -2712,6 +2878,7 @@ function sceneShotCount(sceneId) {
 }
 
 watch(rawContent, v => { localRaw.value = v }, { immediate: true })
+watch(scriptNote, v => { localScriptNote.value = v }, { immediate: true })
 watch(scriptContent, v => { localScript.value = v }, { immediate: true })
 
 async function refresh() {
@@ -2748,13 +2915,16 @@ async function refresh() {
   await Promise.all([loadGenTasks(), loadExportMerges()])
 }
 
-async function saveRaw() { await episodeAPI.update(epId.value, { content: localRaw.value }); episode.value.content = localRaw.value }
+let noteSave = Promise.resolve()
+async function saveRaw() { await noteSave; const content = localRaw.value, note = localScriptNote.value, id = epId.value; await episodeAPI.update(id, { content, script_note: note }); if (epId.value === id) { episode.value.content = content; if (localScriptNote.value === note) episode.value.script_note = note }; return note }
+function saveScriptNote() { if (!epId.value || localScriptNote.value === scriptNote.value) return; const note = localScriptNote.value, id = epId.value; noteSave = noteSave.then(async () => { await episodeAPI.update(id, { script_note: note }); if (epId.value === id && localScriptNote.value === note) episode.value.script_note = note }).catch(e => { toastError(e) }); return noteSave }
+async function saveRawFromEditor() { try { await saveRaw(); toast.success(t('episode.script.saved')) } catch (e) { toastError(e) } }
 async function persistScript() { await episodeAPI.update(epId.value, { script_content: localScript.value }); episode.value.script_content = localScript.value }
 async function saveScr() { try { await persistScript(); toast.success('剧本已保存') } catch(e) { toastError(e) } }
 // 发给 Agent 的 message 是功能性提示词而非 UI 文案：产出语言由后端全局「内容语言」指令控制，
 // 这里保持中文不随界面语言变化
 function doRewrite() { if (localScript.value !== scriptContent.value) { toast.warning('请先保存当前剧本修改'); return }; confirmRewrite() }
-async function confirmRewrite() { try { await saveRaw(); runAgent('script_rewriter', '请读取剧本并改写为格式化剧本，然后保存', dramaId, epId.value, data => openVersions('script', data.draft_id), chatModelOverride(), chatConfigId(), true) } catch (e) { toastError(e) } }
+async function confirmRewrite() { try { const note = (await saveRaw()).trim(); const message = '请读取原始内容并整理为格式化剧本，保留原文的剧情、人物、对白及事件顺序，按场景头、动作和对白组织后保存。' + (note ? `\n\n用户的剧本生成备注（请在改写时遵循）：\n${note}` : '\n不擅自新增或删减。'); runAgent('script_rewriter', message, dramaId, epId.value, data => openVersions('script', data.draft_id), chatModelOverride(), chatConfigId(), true) } catch (e) { toastError(e) } }
 async function skipRewrite() {
   const raw = (localRaw.value || rawContent.value || '').trim()
   if (!raw) {
@@ -3000,7 +3170,12 @@ async function pollCharacterImage(id, taskId) {
       await sleep(2500)
       const task = await taskAPI.get(taskId)
       if (task.status === 'completed') { await refresh(); return }
-      if (task.status === 'failed') { toast.error(task.error_msg || task.errorMsg || '角色图片生成失败'); return }
+      if (task.status === 'failed') {
+        await loadGenTasks()
+        if (characterPolicyFailure(id)) toast.error('角色形象未通过内容审核，可在角色卡查看反馈并二次创作。')
+        else toast.error(task.error_msg || task.errorMsg || '角色图片生成失败')
+        return
+      }
     }
     toast.info(t('detail.mat.genTimeout', { kind: t('common.role'), name: '' }))
   } catch (e) { toastError(e) }
@@ -3010,7 +3185,7 @@ async function removeCharacterReference(id, path) {
   const key = `character:${id}`
   if (uploadingAssetKeys.value.includes(key)) return
   uploadingAssetKeys.value.push(key)
-  try { await characterAPI.updateReferences(id, 'remove', [path]); await refresh(); toast.success(t('episode.asset.referenceRemoved')) } catch (e) { toastError(e) }
+  try { const result = await characterAPI.updateReferences(id, 'remove', [path]); updateCharacterReferences(id, result.reference_images); await refresh(); toast.success(t('episode.asset.referenceRemoved')) } catch (e) { toastError(e) }
   finally { uploadingAssetKeys.value = uploadingAssetKeys.value.filter(k => k !== key) }
 }
 function batchCharImages() {
@@ -3191,7 +3366,9 @@ function formatHistoryTime(iso) {
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
-function getShotReferenceImages(sb) {
+const videoIdentityStrengthen = ref(false)
+
+function getBaseShotReferenceImages(sb) {
   const refs = []
   const pushRef = (value) => {
     if (!value || refs.includes(value) || refs.length >= refImageLimit.value) return
@@ -3200,10 +3377,44 @@ function getShotReferenceImages(sb) {
   const scene = getStoryboardScene(sb)
   pushRef(scene?.image_url || scene?.imageUrl)
   for (const char of getStoryboardCharacters(sb)) {
-    pushRef(char?.image_url || char?.imageUrl)
+    pushRef(characterVideoImage(char))
   }
   for (const prop of getStoryboardProps(sb)) {
     pushRef(prop?.image_url || prop?.imageUrl)
+  }
+  return refs
+}
+
+function identityReferenceCandidates(sb) {
+  if (!sb) return []
+  return getStoryboardCharacters(sb).flatMap(char => {
+    const current = characterVideoImage(char)
+    const original = characterReferencePaths(char).find(url => url && url !== current)
+    return current && original ? [{ characterId: char.id, name: char.name, current, url: original }] : []
+  })
+}
+
+function identityReferenceEntries(sb) {
+  const refs = getBaseShotReferenceImages(sb)
+  const entries = []
+  for (const item of identityReferenceCandidates(sb)) {
+    // 原照片共享同一地址时仍可关联多个角色，且不增加重复素材。
+    if (!refs.includes(item.current)) continue
+    let index = refs.indexOf(item.url)
+    if (index < 0) {
+      if (refs.length >= refImageLimit.value) continue
+      refs.push(item.url)
+      index = refs.length - 1
+    }
+    entries.push({ ...item, imageIndex: index + 1, currentIndex: refs.indexOf(item.current) + 1 })
+  }
+  return entries
+}
+
+function getShotReferenceImages(sb) {
+  const refs = getBaseShotReferenceImages(sb)
+  if (videoIdentityStrengthen.value) {
+    for (const item of identityReferenceEntries(sb)) if (!refs.includes(item.url)) refs.push(item.url)
   }
   return refs
 }
@@ -3213,14 +3424,14 @@ function getShotReferenceImages(sb) {
 function shotBindableAssets(sb) {
   const out = []
   for (const char of visualChars.value) {
-    const imageUrl = char.image_url || char.imageUrl || ''
+    const imageUrl = characterVideoImage(char)
     out.push({
       key: `character-${char.id}`,
       id: char.id,
       kind: 'character',
       typeLabel: t('common.role'),
       name: char.name || t('episode.asset.unnamedChar'),
-      meta: char.role || t('episode.asset.charPortrait'),
+      meta: (char.locked_image_url || char.lockedImageUrl) ? '已锁定定妆图' : (char.role || t('episode.asset.charPortrait')),
       imageUrl,
       ready: !!imageUrl,
       bound: getStoryboardCharacterIds(sb).includes(char.id),
@@ -3339,7 +3550,7 @@ function getShotReferenceIndexMap(sb) {
   const scene = getStoryboardScene(sb)
   push(scene?.location || '', scene?.image_url || scene?.imageUrl)
   for (const char of getStoryboardCharacters(sb)) {
-    push(char.name || '', char?.image_url || char?.imageUrl)
+    push(char.name || '', characterVideoImage(char))
   }
   for (const prop of getStoryboardProps(sb)) {
     push(prop.name || '', prop?.image_url || prop?.imageUrl)
@@ -3350,12 +3561,21 @@ function getShotReferenceIndexMap(sb) {
 }
 
 // 将视频提示词里的 @名字 替换为 @图片N名字（N 为参考图序号，1 起），生成时使用
+function lockedCharacterHints(sb, refs = []) {
+  return getStoryboardCharacters(sb).filter(char => char.locked_image_url || char.lockedImageUrl).map(char => {
+    const index = refs.indexOf(characterVideoImage(char))
+    const appearance = char.locked_appearance ?? char.lockedAppearance
+    const styling = char.locked_styling ?? char.lockedStyling
+    const identity = index >= 0 ? `@图片${index + 1}是${char.name}已确认的定妆形象` : `${char.name}的已确认定妆`
+    return [identity, appearance ? `固定样貌：${appearance}` : '', styling ? `固定妆造：${styling}` : '', '保持面容、发型、体态和服装一致。'].filter(Boolean).join('；')
+  })
+}
+
 function resolveVideoPromptRefs(sb) {
   const prompt = sb.video_prompt || sb.videoPrompt || ''
   const map = getShotReferenceIndexMap(sb)
   const names = Object.keys(map).sort((a, b) => b.length - a.length)
-  if (!names.length) return prompt
-  return prompt.replace(/@([^\s@#]+)/g, (m, raw) => {
+  const resolved = !names.length ? prompt : prompt.replace(/@([^\s@#]+)/g, (m, raw) => {
     for (const name of names) {
       if (raw.startsWith(name)) {
         return `@图片${map[name]}${name}${raw.slice(name.length)}`
@@ -3363,6 +3583,11 @@ function resolveVideoPromptRefs(sb) {
     }
     return m
   })
+  const identityRefs = videoIdentityStrengthen.value ? identityReferenceEntries(sb) : []
+  const refs = getBaseShotReferenceImages(sb)
+  const lockedHints = lockedCharacterHints(sb, refs)
+  const hints = [...lockedHints, ...identityRefs.map(item => `@图片${item.currentIndex}与@图片${item.imageIndex}都是${item.name}的参考形象，保持同一人的面部特征一致。`)]
+  return hints.length ? `${hints.join('\n')}\n${resolved}` : resolved
 }
 
 // 分镜时长（视频生成参数区直接编辑并保存到分镜）：
@@ -3431,7 +3656,8 @@ function uploadCharacterReferences(id) {
     try {
       const paths = []
       for (const file of files) paths.push((await uploadAPI.image(file)).path)
-      await characterAPI.updateReferences(id, 'add', paths)
+      const result = await characterAPI.updateReferences(id, 'add', paths, false)
+      updateCharacterReferences(id, result.reference_images)
       await refresh(); toast.success(t('episode.asset.referenceUploaded'))
     } catch (e) { toastError(e) }
     finally { uploadingAssetKeys.value = uploadingAssetKeys.value.filter(k => k !== key) }
@@ -3439,17 +3665,69 @@ function uploadCharacterReferences(id) {
   input.click()
 }
 
+const videoRetryConfirmOpen = ref(false)
+const videoRetryConfirmQueue = []
+function confirmVideoRetry() {
+  return new Promise(resolve => {
+    videoRetryConfirmQueue.push(resolve)
+    videoRetryConfirmOpen.value = true
+  })
+}
+function resolveVideoRetryConfirmation(confirmed) {
+  const resolve = videoRetryConfirmQueue.shift()
+  if (!resolve) return
+  videoRetryConfirmOpen.value = videoRetryConfirmQueue.length > 0
+  resolve(confirmed)
+}
+onUnmounted(() => {
+  while (videoRetryConfirmQueue.length) videoRetryConfirmQueue.shift()(false)
+})
+
+const firstFramesByShot = ref({})
+function firstFrameForShot(sb) { return isFitOvoModel.value ? (firstFramesByShot.value[sb?.id] || '') : '' }
+function clearVideoFirstFrame(sb) {
+  const next = { ...firstFramesByShot.value }
+  delete next[sb.id]
+  firstFramesByShot.value = next
+}
+function selectVideoFirstFrame(sb) {
+  const shotId = sb?.id
+  if (!shotId) return
+  pickFile('image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp', async file => {
+    try {
+      const result = await uploadAPI.image(file)
+      firstFramesByShot.value = { ...firstFramesByShot.value, [shotId]: result.path }
+      toast.success('首帧已选择')
+    } catch (error) { toastError(error) }
+  })
+}
+
 async function genVid(sb, opts = {}) {
+  if (continuousVideoRunning.value && !opts.chain) { toast.warning('连续生成正在进行中，请等待完成'); return }
   if (!opts.forceNew && canRecoverVideo(sb.id)) return recoverVideo(sb)
   const latest = latestVideoTask(sb.id)
   const forceNew = opts.forceNew || latest?.status === 'failed'
-  if (forceNew && !window.confirm(t('episode.recovery.confirmNew'))) return
-  const referenceImages = getShotReferenceImages(sb)
+  if (forceNew && !(await confirmVideoRetry())) return
+  const firstFrame = opts.chain ? opts.firstFrame : firstFrameForShot(sb)
+  const prompt = firstFrame ? [...lockedCharacterHints(sb), (sb.video_prompt || sb.videoPrompt || '')].filter(Boolean).join('\n') : resolveVideoPromptRefs(sb)
+  if (firstFrame && (isFitOvoModel.value || isWan3Video.value) && /#/.test(prompt)) {
+    toast.error('当前模型首帧不能与参考音色混用，请先移除提示词中的 #音色引用')
+    return
+  }
+  const referenceImages = firstFrame ? [] : getShotReferenceImages(sb)
+  if (!firstFrame) {
+    const missing = getStoryboardCharacters(sb).filter(char => (char.locked_image_url || char.lockedImageUrl) && !referenceImages.includes(characterVideoImage(char)))
+    if (missing.length) {
+      toast.error(`参考图数量已达模型上限，无法带上 ${missing.map(c => c.name).join('、')} 的锁定定妆图，请减少绑定素材后重试`)
+      return
+    }
+  }
   // 参考素材完全来自分镜绑定的角色/场景/道具图片
   const params = {
     storyboard_id: sb.id,
     drama_id: dramaId,
-    prompt: resolveVideoPromptRefs(sb),
+    prompt,
+    first_frame_url: firstFrame || undefined,
     duration: Number(sb.duration || 10),
     aspect_ratio: dramaAspectRatio.value,
     generate_audio: true,
@@ -3457,7 +3735,7 @@ async function genVid(sb, opts = {}) {
     config_id: ownerConfigId(videoModelOptions.value, videoModel.value),
     reference_image_urls: referenceImages,
   }
-  if (!params.prompt && !referenceImages.length) {
+  if (!params.prompt && !referenceImages.length && !firstFrame) {
     toast.error(t('episode.vid.needRefOrPrompt'))
     return
   }
@@ -3467,7 +3745,9 @@ async function genVid(sb, opts = {}) {
     const generation = await taskAPI.generate({ type: 'video', ...params, force_new: !!forceNew })
     if (!opts.silent) toast.success(t('episode.vid.generating'))
     await refresh()
+    if (opts.wait) return await pollVideoGeneration(generation?.id, sb.id, true)
     pollVideoGeneration(generation?.id, sb.id)
+    return true
   } catch (e) {
     pendingVideoIds.value = pendingVideoIds.value.filter(item => item !== sb.id)
     failedVideoMessages.value = {
@@ -3477,7 +3757,7 @@ async function genVid(sb, opts = {}) {
     toastError(e, { fallback: 'episode.vid.genFailed' })
   }
 }
-async function pollVideoGeneration(generationId, storyboardId) {
+async function pollVideoGeneration(generationId, storyboardId, quiet = false) {
   if (!generationId) {
     watchAsyncResult(() => {
       const target = sbs.value.find(s => s.id === storyboardId)
@@ -3488,7 +3768,7 @@ async function pollVideoGeneration(generationId, storyboardId) {
       // 4 分钟还没出来：清掉 pending（#136）
       pendingVideoIds.value = pendingVideoIds.value.filter(item => item !== storyboardId)
     })
-    return
+    return false
   }
   for (let i = 0; i < 120; i++) {
     await sleep(4000)
@@ -3498,8 +3778,8 @@ async function pollVideoGeneration(generationId, storyboardId) {
       if (res?.status === 'completed') {
         pendingVideoIds.value = pendingVideoIds.value.filter(item => item !== storyboardId)
         delete failedVideoMessages.value[storyboardId]
-        toast.success(t('episode.vid.genDone'))
-        return
+        if (!quiet) toast.success(t('episode.vid.genDone'))
+        return true
       }
       if (res?.status === 'failed') {
         pendingVideoIds.value = pendingVideoIds.value.filter(item => item !== storyboardId)
@@ -3509,12 +3789,13 @@ async function pollVideoGeneration(generationId, storyboardId) {
           [storyboardId]: errMsg,
         }
         toastError(errMsg, { fallback: 'episode.vid.genFailed' })
-        return
+        return false
       }
     } catch {}
   }
   // 页面等待结束不代表上游失败；后续由任务列表轮询继续跟踪。
   await loadGenTasks()
+  return false
 }
 async function doMerge(ids) {
   const storyboardIds = Array.isArray(ids) ? ids : undefined
@@ -3569,6 +3850,16 @@ onMounted(() => setTimeout(() => autoTour('episode', EPISODE_TOUR, t), 900))
 </script>
 
 <style scoped>
+.portrait-failure { display:flex; flex-direction:column; gap:6px; padding:10px; margin:8px 0; border:1px solid #e9bb8f; border-radius:9px; color:var(--text-1); background:var(--accent-bg); font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
+.portrait-failure .btn { align-self:flex-start; }
+.portrait-failure summary { cursor:pointer; }
+.portrait-failure p { white-space:pre-wrap; margin:6px 0; }
+.rewrite-feedback { display:flex; flex-direction:column; gap:6px; margin:8px 0; font-size:12px; color:var(--text-1); }
+.rewrite-feedback textarea { width:100%; box-sizing:border-box; }
+.portrait-rewrite { padding: 12px; margin: 10px 0; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-2); }
+.portrait-rewrite > p, .portrait-rewrite-preview p { margin: 8px 0; color: var(--text-2); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.portrait-rewrite-preview { padding-top: 10px; border-top: 1px solid var(--border); font-size: 12px; }
+.portrait-rewrite-preview .btn + .btn { margin-left: 8px; }
 .voice-reference-hint {
   margin: 8px 0 0;
   font-size: 11px;
@@ -4126,6 +4417,11 @@ onMounted(() => setTimeout(() => autoTour('episode', EPISODE_TOUR, t), 900))
   font-family: var(--font-body); background: var(--bg-input); color: var(--text-0);
 }
 .fill-textarea:focus { box-shadow: none; }
+.script-note { flex: 0 0 auto; padding: 14px 28px 18px; border-top: 1px solid var(--border); background: var(--surface-raised); }
+.script-note label { display: block; font-size: 13px; font-weight: 700; color: var(--text-1); }
+.script-note label span { margin-left: 6px; font-size: 11px; font-weight: 400; color: var(--text-3); }
+.script-note p { margin: 5px 0 9px; font-size: 12px; color: var(--text-3); }
+.script-note textarea { display: block; width: 100%; min-height: 72px; max-height: 180px; padding: 10px 12px; resize: vertical; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-input); color: var(--text-0); font: inherit; font-size: 13px; line-height: 1.6; }
 
 /* Step Empty State */
 .step-empty {
@@ -4357,6 +4653,9 @@ onMounted(() => setTimeout(() => autoTour('episode', EPISODE_TOUR, t), 900))
 
 /* Production content */
 .prod-content { flex: 1; overflow-y: auto; padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 10px; }
+.assets-workspace { display:grid; grid-template-columns:minmax(0,1fr) 340px; gap:14px; align-items:start; }
+.assets-workspace-main { min-width:0; display:flex; flex-direction:column; gap:10px; }
+@media(max-width: 1050px) { .assets-workspace { grid-template-columns:1fr; } }
 .prod-section-bar { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 
 /* 资产栏动作：提取（虚线中性）与批量生成（强调色）视觉分组 */
@@ -5357,6 +5656,9 @@ button.video-task-metric.on { box-shadow: 0 0 0 2px var(--accent); }
 .video-inspector-action { width: 100%; min-height: 32px; height: 32px; padding: 0 12px; font-size: 12.5px; }
 /* 绑定参考图：当前分镜已绑定素材的图片平铺（生成时作为参考图提交） */
 .video-bound-refs { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 8px; }
+.identity-ref-option { display: flex; align-items: flex-start; gap: 7px; margin-top: 12px; color: var(--text-1); font-size: 12px; line-height: 1.5; cursor: pointer; }
+.identity-ref-option input { flex: none; margin-top: 3px; accent-color: var(--accent); }
+.identity-ref-note { margin: 6px 0 9px; color: var(--text-3); font-size: 11px; line-height: 1.5; }
 .video-bound-ref {
   position: relative;
   aspect-ratio: 1;

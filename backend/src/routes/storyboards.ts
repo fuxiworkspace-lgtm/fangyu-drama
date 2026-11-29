@@ -4,8 +4,38 @@ import { db, getInsertId, schema } from '../db/index.js'
 import { success, created, now, badRequest } from '../utils/response.js'
 import { toSnakeCase } from '../utils/transform.js'
 import { logTaskPayload, logTaskStart, logTaskSuccess } from '../utils/task-logger.js'
+import fs from 'node:fs'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { ffmpeg, checkFfmpegSuite } from '../utils/ffmpeg.js'
+import { getAbsolutePath } from '../utils/storage.js'
+import { STORAGE_ROOT } from '../utils/paths.js'
 
 const app = new Hono()
+
+// 提取已保存的本地视频尾帧，不接受任意文件路径或远程 URL。
+app.post('/:id/tail-frame', async c => {
+  const id = Number(c.req.param('id'))
+  const [shot] = await db.select().from(schema.storyboards).where(eq(schema.storyboards.id, id))
+  if (!shot || shot.deletedAt || !shot.videoUrl) return badRequest(c, '上一镜头还没有可用的已完成视频')
+  const video = shot.videoUrl.replace(/^\/+/, '')
+  if (!/^static\/videos\/[^/\\]+$/.test(video)) return badRequest(c, '上一镜头的视频不是可读取的本地文件')
+  const source = getAbsolutePath(video)
+  if (!fs.existsSync(source)) return badRequest(c, '上一镜头的视频文件不存在')
+  if (!(await checkFfmpegSuite()).ffmpeg) return badRequest(c, '无法使用 FFmpeg 提取尾帧')
+  const dir = path.join(STORAGE_ROOT, 'images')
+  fs.mkdirSync(dir, { recursive: true })
+  const name = `tail-${randomUUID()}.jpg`
+  const output = path.join(dir, name)
+  try {
+    await new Promise<void>((resolve, reject) => ffmpeg(source).inputOptions(['-sseof', '-0.1']).outputOptions(['-frames:v', '1', '-update', '1']).output(output).on('end', () => resolve()).on('error', reject).run())
+    if (!fs.existsSync(output) || !fs.statSync(output).size) throw new Error('视频没有可用画面')
+    return success(c, { path: `static/images/${name}` })
+  } catch (error) {
+    fs.rmSync(output, { force: true })
+    return badRequest(c, `提取上一镜头尾帧失败：${(error as Error).message}`)
+  }
+})
 
 async function syncStoryboardCharacters(storyboardId: number, characterIds: number[]) {
   await db.delete(schema.storyboardCharacters)

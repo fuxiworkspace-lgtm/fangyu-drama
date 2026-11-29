@@ -3,8 +3,25 @@ import { bodyLimit } from 'hono/body-limit'
 import { success, badRequest } from '../utils/response.js'
 import { saveUploadedFile, generateImageThumb } from '../utils/storage.js'
 import { AUDIO_MAX_BYTES, AudioUploadError, saveAudioUpload } from '../utils/audio-upload.js'
+import mammoth from 'mammoth'
 
 const app = new Hono()
+
+// 只提取文字返回编辑区，不存储文件、不修改项目内容。
+app.post('/script-docx', bodyLimit({ maxSize: 5 * 1024 * 1024 + 64 * 1024, onError: c => badRequest(c, 'Word 文件不能超过 5MB') }), async c => {
+  const body = await c.req.parseBody()
+  const file = body.file
+  if (!(file instanceof File) || !/\.docx$/i.test(file.name)) return badRequest(c, '请选择 .docx 文件；旧版 .doc 请先另存为 .docx')
+  if (!file.size || file.size > 5 * 1024 * 1024) return badRequest(c, 'Word 文件为空或超过 5MB')
+  try {
+    const result = await mammoth.extractRawText({ buffer: Buffer.from(await file.arrayBuffer()) })
+    if (!result.value.trim()) return badRequest(c, '未读取到文字，请检查文档内容')
+    if (result.value.length > 2000000) return badRequest(c, '文档文字超过 200 万字')
+    return success(c, { text: result.value })
+  } catch {
+    return badRequest(c, 'Word 文件无法读取，请确认文件未损坏、未加密并使用 .docx 格式')
+  }
+})
 
 // POST /upload/image
 app.post('/image', async (c) => {
