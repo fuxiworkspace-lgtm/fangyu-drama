@@ -28,7 +28,9 @@ app.post('/:id/tail-frame', async c => {
   const name = `tail-${randomUUID()}.jpg`
   const output = path.join(dir, name)
   try {
-    await new Promise<void>((resolve, reject) => ffmpeg(source).inputOptions(['-sseof', '-0.1']).outputOptions(['-frames:v', '1', '-update', '1']).output(output).on('end', () => resolve()).on('error', reject).run())
+    // 容器时长可能由更长的音频决定。多读取末尾一秒的视频帧，再倒序取第一帧，
+    // 避免定位到视频画面结束之后，同时确保拿到的是最后一帧而非该区间的第一帧。
+    await new Promise<void>((resolve, reject) => ffmpeg(source).inputOptions(['-sseof', '-1']).outputOptions(['-map', '0:v:0', '-vf', 'reverse', '-frames:v', '1', '-update', '1']).output(output).on('end', () => resolve()).on('error', reject).run())
     if (!fs.existsSync(output) || !fs.statSync(output).size) throw new Error('视频没有可用画面')
     return success(c, { path: `static/images/${name}` })
   } catch (error) {

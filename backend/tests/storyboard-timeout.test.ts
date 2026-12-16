@@ -13,10 +13,10 @@ test('saved batches reset the idle timeout; a stalled request is aborted', async
   } }
   const pending = runAgentRequest(agent as any, 'storyboard_breaker', 'test', context)
   await Promise.resolve()
-  t.mock.timers.tick(590_000)
+  t.mock.timers.tick(1_790_000)
   assert.equal(signal.aborted, false)
   context.get('storyboardProgress')()
-  t.mock.timers.tick(590_000)
+  t.mock.timers.tick(1_790_000)
   assert.equal(signal.aborted, false)
   const rejected = assert.rejects(pending, /没有新的进展/)
   t.mock.timers.tick(10_000)

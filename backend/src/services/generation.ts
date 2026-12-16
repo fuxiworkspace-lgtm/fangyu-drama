@@ -10,6 +10,7 @@ import { downloadVideo, safeTaskError } from './video-download.js'
 import { isOpenAiFitUrl, prepareOpenAiFitImages, prepareOpenAiFitAudio } from './openai-fit-images.js'
 import { prepareReferenceAudio, resolveReferenceAudioUrls } from './reference-audio.js'
 import { joinProviderUrl } from './adapters/url.js'
+import { validateVideoDuration } from './video-duration.js'
 import { getActiveConfig, getConfigById } from './ai.js'
 import { now } from '../utils/response.js'
 import { downloadFile, fetchImageAsCompressedDataUrl, generateImageThumb, readImageAsCompressedDataUrl, readImageAsDataUrl, saveBase64Image } from '../utils/storage.js'
@@ -145,6 +146,7 @@ export async function generateVideo(params: GenerateVideoParams): Promise<number
       ? (await getConfigById(params.configId)) ?? await getActiveConfig('video')
       : await getActiveConfig('video')
     if (!config) throw new Error('未配置视频模型，请先到「设置」页添加并启用 AI 服务')
+    validateVideoDuration(config.provider, config.baseUrl, params.duration)
 
     const fitInputs = config.provider === 'video_inputs' && isOpenAiFitUrl(config.baseUrl)
     if (config.provider === 'video_inputs') {

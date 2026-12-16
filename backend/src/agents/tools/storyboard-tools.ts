@@ -11,7 +11,7 @@ import { now } from '../../utils/response.js'
 import { logTaskProgress, logTaskSuccess } from '../../utils/task-logger.js'
 import { getDramaId, getEpisodeId } from '../context.js'
 import { resolveVoiceMentions } from '../../services/character-voice-references.js'
-import { writeStoryboardDraft } from '../../services/creative-versions.js'
+import { getStoryboardDraftShots, writeStoryboardDraft, storyboardDraftCount } from '../../services/creative-versions.js'
 
 async function validateVideoPromptVoices(prompt: string | undefined, dramaId: number, characterIds: number[] = []) {
   if (!prompt?.includes('#')) return
@@ -226,6 +226,8 @@ const readStoryboardContext = createTool({
         }
       }))
 
+    const draftId = context?.requestContext?.get('draftId' as never) as number | undefined
+    const resume = context?.requestContext?.get('storyboardResumeCount' as never) as number | undefined
     const payload = {
       episode: {
         id: ep.id,
@@ -238,6 +240,7 @@ const readStoryboardContext = createTool({
       scenes,
       props,
       existing_storyboards: existingStoryboardPayload,
+      ...(draftId && resume ? { continuation_storyboards: getStoryboardDraftShots(draftId, episodeId), continuation_instruction: `续写以上已保存分镜，不要重复或替换，从 ${resume + 1} 号开始。` } : {}),
     }
     logTaskSuccess('StoryboardTool', 'read-context', {
       episodeId,
@@ -295,6 +298,8 @@ const saveStoryboards = createTool({
     })
     // Reject placeholder calls and invalid bindings before modifying existing storyboards.
     if (!storyboards.length) throw new Error('没有可保存的分镜，请根据剧本生成具体画面描述')
+    const maxDuration = Number(context?.requestContext?.get('storyboardMaxDuration' as never) || 0)
+    if (maxDuration && storyboards.some(sb => !Number.isInteger(sb.duration) || sb.duration! < 4 || sb.duration! > maxDuration)) throw new Error(`分镜时长必须是 4 至 ${maxDuration} 秒的整数，请修正后重新保存`)
     const projectCharacters = await db.select({ id: schema.characters.id, name: schema.characters.name }).from(schema.characters)
       .where(and(eq(schema.characters.dramaId, dramaId), isNull(schema.characters.deletedAt)))
     for (const sb of storyboards) {
@@ -307,10 +312,19 @@ const saveStoryboards = createTool({
       await validateVideoPromptVoices(sb.video_prompt, dramaId, sb.character_ids)
     }
     if (draftId) {
+      const before = storyboardDraftCount(draftId)
+      const resumeCount = Number(context?.requestContext?.get('storyboardResumeCount' as never) || 0)
+      if (resumeCount && storyboards.some(sb => sb.shot_number <= resumeCount)) throw new Error(`续写只能从第 ${resumeCount + 1} 号开始，不要覆盖原有分镜`)
+      if (resumeCount) {
+        const pending = [...new Set(storyboards.map(sb => sb.shot_number).filter(n => n > before))].sort((a, b) => a - b)
+        if (pending.some((n, i) => n !== before + i + 1)) throw new Error(`续写编号必须连续，请从第 ${before + 1} 号继续`)
+      }
       writeStoryboardDraft(draftId, episodeId, storyboards, !!replace_existing)
+      const added = storyboardDraftCount(draftId) - before
+      context?.requestContext?.set('storyboardSavedCount', Number(context.requestContext.get('storyboardSavedCount') || 0) + added)
       const progress = context?.requestContext?.get('storyboardProgress' as never)
-      if (typeof progress === 'function') progress()
-      return { message: `Saved ${storyboards.length} storyboards to draft`, count: storyboards.length }
+      if (added && typeof progress === 'function') progress()
+      return { message: added ? `Saved ${added} new storyboards to draft; existing shot numbers were preserved.` : 'No new storyboards were saved; these shot numbers already exist. Continue with the next unsaved shot number.', count: added }
     }
     if (replace_existing === true) {
       const existingStoryboardRows = await db.select().from(schema.storyboards)

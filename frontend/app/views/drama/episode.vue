@@ -507,9 +507,13 @@
               <span class="dim" style="font-size:12px">{{ t('episode.prod.videos') }}</span>
               <span class="tag mono">{{ t('episode.sb.segmentStat', { n: sbs.length, dur: totalDuration }) }}</span>
               <span class="tag mono" :title="t('episode.vid.aspectRatio')">{{ dramaAspectRatio }}</span>
+              <label class="storyboard-duration-choice">拆分时长上限
+                <select v-model.number="storyboardMaxDuration" :disabled="rn || storyboardProgressActive" aria-label="分镜拆分时长上限"><option :value="15">15 秒以内</option><option :value="30">30 秒以内</option></select>
+                <span class="storyboard-duration-hint">{{ knownVideoMaxDuration ? `当前服务上限 ${knownVideoMaxDuration} 秒` : '请核实当前模型时长上限' }}</span>
+              </label>
               <div class="ml-auto flex gap-1">
                 <button class="btn btn-sm" :disabled="rn" @click="openVersions('storyboard')">草稿与历史</button>
-                <button class="btn btn-sm" :disabled="rn" @click="doBreakdown">
+                <button class="btn btn-sm" :disabled="rn || storyboardProgressActive" @click="doBreakdown()">
                   <Loader2 v-if="rt === 'storyboard_breaker'" :size="11" class="animate-spin" />
                   <svg v-else width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
                   {{ rt === 'storyboard_breaker' ? t('episode.sb.breaking') : (sbs.length ? t('episode.sb.rebreak') : t('episode.sb.startBreak')) }}
@@ -533,6 +537,23 @@
               </div>
             </div>
             <div v-if="isOpenAiFitH3" class="locked-config-banner">服务商资料提示：minimax H3 参考图最多 9 张、输出 480P，可能产生费用；具体规则以服务商返回结果为准。</div>
+            <div v-if="showStoryboardProgress" class="storyboard-progress" role="status" aria-live="polite">
+              <div class="storyboard-progress-head"><strong>{{ storyboardProgressTitle }}</strong><span v-if="storyboardProgress">已写入 {{ storyboardProgress.count }} 个分镜草稿</span></div>
+              <div v-if="storyboardProgressActive || rt === 'storyboard_breaker'" class="storyboard-progress-track" role="progressbar" aria-label="分镜正在生成，进度总量未知"><span /></div>
+              <p v-if="storyboardProgress?.state === 'generating'">{{ storyboardProgress.count ? '草稿正分批写入，总数由模型决定。' : '等待模型读取剧本并返回第一批分镜。' }}<template v-if="storyboardProgress.updatedAt"> 上次写入：{{ storyboardProgress.updatedAt }}。</template></p>
+              <p v-else-if="storyboardProgress?.state === 'draft'">草稿已生成，请在「草稿与历史」中检查后采用。</p>
+              <p v-else-if="['failed', 'interrupted'].includes(storyboardProgress?.state)">本次生成未完成，已写入内容可在「草稿与历史」中查看。</p>
+              <p v-else>正在启动拆解，等待模型响应。</p>
+              <p v-if="storyboardProgressOffline">暂时无法获取最新进度，显示的是上次读取的数据。</p>
+              <button v-if="storyboardProgressActive" type="button" class="btn btn-sm" :disabled="storyboardStopping" @click="stopStoryboardGeneration">{{ storyboardStopping ? '正在停止…' : '停止生成' }}</button>
+              <div v-if="['failed', 'interrupted'].includes(storyboardProgress?.state) && storyboardProgress.count && !rn && !storyboardProgressActive" class="storyboard-progress-actions">
+                <button class="btn btn-primary btn-sm" @click="doBreakdown(storyboardProgress.id)">从已有分镜继续</button>
+                <button class="btn btn-sm" @click="doBreakdown()">重新完整拆分</button>
+                <button class="btn btn-sm" @click="openVersions('storyboard', storyboardProgress.id)">查看未完成草稿</button>
+              </div>
+              <p v-if="['failed', 'interrupted'].includes(storyboardProgress?.state) && storyboardProgress.count">续写沿用原草稿的时长上限；重新完整拆分使用当前选择。</p>
+              <button v-else-if="storyboardProgress && storyboardProgress.state !== 'generating' && !rn" class="btn btn-sm" @click="openVersions('storyboard', storyboardProgress.id)">查看草稿</button>
+            </div>
             <div v-if="!sbs.length" class="step-empty video-task-empty-state">
               <div class="empty-visual">
                 <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><rect x="2" y="2" width="20" height="20" rx="2.5"/><line x1="7" y1="8" x2="7" y2="16"/><line x1="10" y1="8" x2="10" y2="16"/><line x1="13" y1="8" x2="13" y2="16"/></svg>
@@ -540,12 +561,12 @@
               <div class="empty-title">{{ t('episode.sb.emptyTitle') }}</div>
               <div class="empty-desc">{{ t('episode.sb.emptyDesc') }}</div>
               <div class="locked-config-banner">{{ t('episode.vid.lockedModel') }}{{ effectiveVideoModelLabel }}</div>
-              <button class="btn btn-primary" :disabled="rn" @click="doBreakdown">
+              <button class="btn btn-primary" :disabled="rn || storyboardProgressActive" @click="doBreakdown()">
                 <Loader2 v-if="rt === 'storyboard_breaker'" :size="13" class="animate-spin" />
                 <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
                 {{ rt === 'storyboard_breaker' ? t('episode.sb.breaking') : t('episode.sb.startBreak') }}
               </button>
-              <p v-if="rt === 'storyboard_breaker'" class="empty-desc">正在按剧本生成分镜与提示词，可能需要几分钟，请勿重复操作。</p>
+              <p v-if="rt === 'storyboard_breaker'" class="empty-desc">正在按剧本生成分镜与提示词，请勿重复操作。</p>
             </div>
             <div v-else class="video-task-workbench has-player" :style="{ '--vleft': videoLeftW + 'px', '--vright': videoRightW + 'px' }">
               <section class="video-task-list">
@@ -846,14 +867,41 @@
                 <!-- 分镜时长 + 生成操作常驻底部：不随检查器内容滚动 -->
                 <div class="video-inspector-footer">
                   <section class="video-inspector-section video-params-card">
-                    <div v-if="isFitOvoModel" class="video-param-row">
+                    <div class="video-param-row">
                       <span class="video-param-name">首帧</span>
                       <span class="video-param-control">
-                        <button type="button" class="btn btn-sm" @click="selectVideoFirstFrame(selectedSb)">{{ firstFrameForShot(selectedSb) ? '更换首帧' : '选择首帧' }}</button>
-                        <button v-if="firstFrameForShot(selectedSb)" type="button" class="btn btn-sm" @click="clearVideoFirstFrame(selectedSb)">移除</button>
+                        <button type="button" class="btn btn-sm" :disabled="!supportsVideoFirstFrame || tailFrameLoadingId === selectedSb.id" @click="selectVideoFirstFrame(selectedSb)">{{ firstFrameForShot(selectedSb) ? '更换首帧' : '选择首帧' }}</button>
+                        <button v-if="firstFrameForShot(selectedSb)" type="button" class="btn btn-sm" :disabled="tailFrameLoadingId === selectedSb.id" @click="clearVideoFirstFrame(selectedSb)">移除</button>
                       </span>
                     </div>
-                    <p v-if="isFitOvoModel && firstFrameForShot(selectedSb)" class="identity-ref-note">已选择首帧。本型号首帧不能与角色定妆图、其他参考图和音色混用，请使用包含目标角色形象的首帧；如提示词含 #音色，请先移除。</p>
+                    <div class="video-param-row">
+                      <span class="video-param-name">画面衔接</span>
+                      <span class="video-param-control">
+                        <button type="button" class="btn btn-sm" :disabled="!supportsVideoReferences || !previousShotVideo(selectedSb) || tailFrameLoadingId !== null" @click="importPreviousTailFrame(selectedSb)">{{ tailFrameLoadingId === selectedSb.id ? '正在提取…' : '引入上一镜尾帧' }}</button>
+                        <button v-if="tailReferenceForShot(selectedSb)" type="button" class="btn btn-sm" :disabled="tailFrameLoadingId === selectedSb.id" @click="clearTailReference(selectedSb)">移除</button>
+                      </span>
+                    </div>
+                    <p v-if="storyboardContinuityPlan(selectedSb)" class="identity-ref-note">导演规划：{{ storyboardContinuityPlan(selectedSb) }}</p>
+                    <label v-if="storyboardContinuityPlan(selectedSb)" class="identity-ref-option"><input type="checkbox" :checked="autoContinuityForShot(selectedSb)" @change="setAutoContinuity(selectedSb, $event.target.checked)" /> 生成时按导演规划自动衔接；手动选择的首帧或尾帧参考优先</label>
+                    <p v-if="!supportsVideoReferences" class="identity-ref-note">当前视频服务尚未接通参考图模式。</p>
+                    <p v-else-if="!previousShot(selectedSb)" class="identity-ref-note">这是第一镜，没有上一镜尾帧。</p>
+                    <p v-else-if="!previousShotVideo(selectedSb)" class="identity-ref-note">请先生成上一镜视频，再引入尾帧。</p>
+                    <p v-else-if="previousShotSceneDiffers(selectedSb)" class="identity-ref-note">上一镜与当前镜的场景不同，引入后画面可能不连续。</p>
+                    <div v-if="firstFrameForShot(selectedSb)" class="video-first-frame-preview">
+                      <button type="button" class="video-bound-ref" @click="openImageViewer(assetImageSrc({ imageUrl: firstFrameForShot(selectedSb) }), '生成首帧')">
+                        <img :src="assetImageSrc({ imageUrl: firstFrameForShot(selectedSb) })" alt="生成首帧预览" />
+                      </button>
+                      <span>{{ firstFrameSourcesByShot[selectedSb.id] || '已选择上传的首帧' }}</span>
+                    </div>
+                    <p v-if="firstFrameForShot(selectedSb)" class="identity-ref-note">使用首帧时不会同时发送角色、场景等参考图。部分模型不能与参考音色混用；如有提示，请移除提示词中的 #音色引用。</p>
+                    <div v-if="tailReferenceForShot(selectedSb)" class="video-first-frame-preview">
+                      <button type="button" class="video-bound-ref" @click="openImageViewer(assetImageSrc({ imageUrl: tailReferenceForShot(selectedSb) }), '上一镜尾帧参考')">
+                        <img :src="assetImageSrc({ imageUrl: tailReferenceForShot(selectedSb) })" alt="上一镜尾帧参考预览" />
+                      </button>
+                      <span>{{ tailReferenceSourcesByShot[selectedSb.id] }} · 作为画面参考</span>
+                    </div>
+                    <p v-if="tailReferenceForShot(selectedSb)" class="identity-ref-note">尾帧仅作为画面参考，不指定为视频首帧。生成效果取决于模型。</p>
+                    <p v-if="firstFrameForShot(selectedSb) && tailReferenceForShot(selectedSb)" class="identity-ref-note">当前首帧模式不能同时使用画面参考，请移除首帧或上一镜尾帧参考。</p>
                     <div class="video-param-row">
                       <span class="video-param-name">{{ t('episode.inspector.duration') }}</span>
                       <span class="video-param-control">
@@ -875,7 +923,7 @@
                   </div>
                   <button
                     class="btn btn-primary video-inspector-action"
-                    :disabled="videoTaskState(selectedSb) === 'pending'"
+                    :disabled="videoTaskState(selectedSb) === 'pending' || tailFrameLoadingId === selectedSb.id"
                     @click="genVid(selectedSb)"
                   >
                     {{ videoTaskActionLabel(selectedSb) }}
@@ -1488,8 +1536,8 @@
             <div class="batch-video-row"><span>{{ t('episode.vid.confirmTotal') }}</span><strong>{{ t('episode.vid.confirmApprox', { n: batchVideoTotalDuration }) }}</strong></div>
             <div class="batch-video-row"><span>{{ t('episode.vid.confirmModel') }}</span><strong>{{ effectiveVideoModelLabel || t('episode.vid.defaultModel') }}</strong></div>
             <div class="batch-video-row"><span>{{ t('episode.vid.confirmResolution') }}</span><strong>{{ episodeResolutionLabel }}</strong></div>
-            <label class="batch-video-note"><input v-model="continuousVideo" type="checkbox" /> 连续生成：依次使用上一镜视频的尾帧衔接下一镜</label>
-            <p v-if="continuousVideo" class="batch-video-note">按镜头顺序逐个生成，任一镜失败或等待超时会停止。场景不同或未绑定场景时从新画面开始；生成期间请保持页面打开。首帧模式可能无法同时使用角色参考图或音色。</p>
+            <label class="batch-video-note"><input v-model="continuousVideo" type="checkbox" /> 按导演规划自动衔接</label>
+            <p v-if="continuousVideo" class="batch-video-note">需要上一镜时按顺序等待，并按规划使用尾帧参考或首帧；没有规划的镜头独立生成。失败或等待超时会停止，请保持页面打开。</p>
             <p class="batch-video-note">{{ t('episode.vid.confirmNote') }}</p>
           </div>
           <footer class="dialog-foot">
@@ -1525,7 +1573,7 @@
         @confirm="resolveVideoRetryConfirmation(true)"
         @cancel="resolveVideoRetryConfirmation(false)"
       />
-      <CreativeVersionDialog :open="versionDialog.open" :episode-id="epId" :kind="versionDialog.kind" :preferred-id="versionDialog.preferredId" @close="versionDialog.open = false" @applied="refresh" />
+      <CreativeVersionDialog :open="versionDialog.open" :episode-id="epId" :kind="versionDialog.kind" :preferred-id="versionDialog.preferredId" :active-storyboard="storyboardProgressActive" @close="versionDialog.open = false" @applied="refresh" />
     </main>
     </div>
   </div>
@@ -1543,6 +1591,7 @@ import { characterReferencePaths, characterVideoImage } from '~/composables/char
 import { startTour, autoTour } from '~/composables/useTour'
 import { useAgent } from '~/composables/useAgent'
 import { resolveTextModelSelection } from '~/utils/text-model-selection'
+import { continuityPlan, continuityNeedsPrevious } from '~/utils/storyboard-continuity'
 import { toastError, mapError, MODERATION_RE } from '~/composables/useToast'
 import LocaleSwitcher from '~/components/LocaleSwitcher.vue'
 
@@ -1571,6 +1620,9 @@ const panel = ref(['production', 'export'].includes(storedPanel?.panel) ? stored
 const { running: rn, runningType: rt, run: runAgent } = useAgent()
 
 const localRaw = ref(''), localScript = ref(''), localScriptNote = ref('')
+const storyboardDurationKey = `huobao:storyboard:max-duration:${dramaId}:${episodeNumber}`
+const storyboardMaxDuration = ref((() => { try { return localStorage.getItem(storyboardDurationKey) === '30' ? 30 : 15 } catch { return 15 } })())
+watch(storyboardMaxDuration, value => { try { localStorage.setItem(storyboardDurationKey, String(value)) } catch {} })
 const pendingRawUpload = ref(null)
 function applyRawUpload() { if (pendingRawUpload.value === null) return; localRaw.value = pendingRawUpload.value; pendingRawUpload.value = null; toast.info('文本已载入编辑区，请检查后点击保存') }
 function uploadRawScript() {
@@ -1591,6 +1643,51 @@ const scriptContent = computed(() => episode.value?.script_content || episode.va
 const versionDialog = reactive({ open: false, kind: 'script', preferredId: 0 })
 function openVersions(kind, preferredId = 0) { if (kind === 'script' && localScript.value !== scriptContent.value) { toast.warning('请先保存当前剧本修改'); return }; versionDialog.kind = kind; versionDialog.preferredId = preferredId; versionDialog.open = true }
 const epId = computed(() => episode.value?.id || 0)
+const storyboardProgress = ref(null)
+const storyboardProgressActive = ref(false)
+const storyboardStopping = ref(false)
+const storyboardProgressOffline = ref(false)
+let storyboardProgressTimer = null
+let storyboardProgressInFlight = false
+let storyboardRequestStartedAt = 0
+const showStoryboardProgress = computed(() => rt.value === 'storyboard_breaker' || !!storyboardProgress.value)
+const storyboardProgressTitle = computed(() => {
+  const state = storyboardProgress.value?.state
+  if (state === 'draft') return '分镜草稿已生成'
+  if (state === 'failed' || state === 'interrupted') return '分镜生成未完成'
+  return '分镜拆解进度'
+})
+async function updateStoryboardProgress() {
+  if (!epId.value || storyboardProgressInFlight || panel.value !== 'production' || prodTab.value !== 'videos') return
+  const id = epId.value
+  storyboardProgressInFlight = true
+  try {
+    const response = await fetch(`/api/v1/agent/storyboard_breaker/status?episode_id=${id}`)
+    if (!response.ok) throw new Error('status unavailable')
+    const json = await response.json()
+    if (!json.data || typeof json.data.active !== 'boolean') throw new Error('invalid status')
+    if (id !== epId.value) return
+    storyboardProgressOffline.value = false
+    storyboardProgressActive.value = json.data.active
+    if (!json.data.active) storyboardStopping.value = false
+    const version = json.data.draft
+    const recent = !storyboardRequestStartedAt || (version && Date.parse(version.created_at) >= storyboardRequestStartedAt - 5000)
+    if (version && recent && ['generating', 'draft', 'failed', 'interrupted'].includes(version.state)) {
+      const updated = new Date(version.updated_at)
+      storyboardProgress.value = { id: version.id, state: version.state, count: version.count || 0, maxDuration: version.max_duration || 15, updatedAt: Number.isNaN(updated.getTime()) ? '' : updated.toLocaleTimeString() }
+    } else if (!storyboardRequestStartedAt) storyboardProgress.value = null
+  } catch { storyboardProgressOffline.value = true }
+  finally { storyboardProgressInFlight = false }
+}
+async function stopStoryboardGeneration() {
+  if (!epId.value || storyboardStopping.value) return
+  storyboardStopping.value = true
+  try {
+    await api.post('/agent/storyboard_breaker/cancel', { episode_id: epId.value })
+    toast.info('正在停止生成，已写入的草稿会保留')
+    await updateStoryboardProgress()
+  } catch (error) { storyboardStopping.value = false; toastError(error); await updateStoryboardProgress() }
+}
 const rawLen = computed(() => localRaw.value.replace(/\s/g, '').length || 0)
 const scriptLen = computed(() => localScript.value.replace(/\s/g, '').length || 0)
 
@@ -2159,15 +2256,17 @@ async function copyTaskDiagnostics(taskId) {
 async function recoverVideo(sb) {
   const task = latestVideoTask(sb.id)
   if (!task) return
+  selectedSb.value = sb
   return recoverTask(task.id, sb.id)
 }
-async function recoverTask(taskId, storyboardId) {
+async function recoverTask(taskId, storyboardId, wait = false) {
   if (isPendingVideo(storyboardId)) return
   if (storyboardId) pendingVideoIds.value.push(storyboardId)
   try {
     await taskAPI.recover(taskId)
     delete failedVideoMessages.value[storyboardId]
     await refresh()
+    if (wait) return await pollVideoGeneration(taskId, storyboardId, true)
     pollVideoGeneration(taskId, storyboardId)
   } catch (error) {
     pendingVideoIds.value = pendingVideoIds.value.filter(id => id !== storyboardId)
@@ -2229,7 +2328,7 @@ function toggleVideoFilter(state) {
 const videoSelectMode = ref(false)
 const selectedVideoSbIds = ref([])
 const batchVideoConfirm = ref({ open: false, targets: [] })
-const continuousVideo = ref(false)
+const continuousVideo = ref(true)
 const continuousVideoRunning = ref(false)
 
 function isVideoSbSelected(id) { return selectedVideoSbIds.value.includes(id) }
@@ -2355,8 +2454,17 @@ const isFitOvoModel = computed(() => {
   } catch { return false }
 })
 const isOpenAiFitH3 = computed(() => isOpenAiFit.value && /^minimax[ -]h3$/i.test(bareModelName(videoModel.value) || configModels(selectedVideoConfig.value)[0] || ''))
+const knownVideoMaxDuration = computed(() => {
+  const provider = selectedVideoConfig.value?.provider
+  if (provider === 'volcengine' || (provider === 'minimax' && !isOpenAiFit.value)) return 15
+  if (provider === 'aliyun') return 30
+  return null
+})
+const knownVideoMinDuration = computed(() => knownVideoMaxDuration.value === 15 ? 4 : (knownVideoMaxDuration.value === 30 ? 2 : null))
 const isWan3Video = computed(() => selectedVideoConfig.value?.provider === 'aliyun'
   || bareModelName(videoModel.value).startsWith('wan3.0-video'))
+const supportsVideoFirstFrame = computed(() => isFitOvoModel.value || isWan3Video.value || selectedVideoConfig.value?.provider === 'minimax')
+const supportsVideoReferences = computed(() => ['video_inputs', 'aliyun', 'minimax', 'volcengine'].includes(selectedVideoConfig.value?.provider))
 
 // 参考图上限（Wan 3.0 官方 10 张，其他模型 9 张），绑定素材收集与 @名字 映射统一读取
 const refImageLimit = computed(() => isOpenAiFit.value ? Infinity : (isWan3Video.value ? 10 : 9))
@@ -2379,6 +2487,7 @@ const batchVideoTotalDuration = computed(() =>
 function openBatchVideoConfirm(pool) {
   const targets = pool.filter(s => !isPendingVideo(s.id))
   if (!targets.length) { toast.info(t('episode.vid.noneToGenerate')); return }
+  if (knownVideoMaxDuration.value && targets.some(s => Number(s.duration || 10) > knownVideoMaxDuration.value || Number(s.duration || 10) < knownVideoMinDuration.value)) { toast.error(`部分分镜不在当前视频服务支持的 ${knownVideoMinDuration.value}–${knownVideoMaxDuration.value} 秒范围内，请调整时长或切换模型`); return }
   batchVideoConfirm.value = { open: true, targets }
 }
 function batchVideos() {
@@ -2395,39 +2504,37 @@ async function retryFailedVideos() {
 }
 async function confirmBatchVideos() {
   const targets = [...batchVideoConfirm.value.targets]
-  const chain = continuousVideo.value
-  if (chain) {
-    if (!(isFitOvoModel.value || isWan3Video.value || selectedVideoConfig.value?.provider === 'minimax')) { toast.error('当前视频服务尚未接通首帧模式，无法连续生成'); return }
-    const indexes = targets.map(s => sbs.value.findIndex(x => x.id === s.id))
-    if (indexes.some((n, i) => n < 0 || (i > 0 && n !== indexes[i - 1] + 1))) { toast.error('连续生成请选择顺序相邻的镜头'); return }
+  const usePlan = continuousVideo.value
+  const targetIds = new Set(targets.map(s => s.id))
+  if (usePlan) for (const sb of targets) {
+    const mode = plannedModeForShot(sb)
+    if (mode === 'invalid') { toast.error('有镜头的导演衔接规划无法识别，请检查分镜描述'); return }
+    if (!continuityNeedsPrevious(mode) || firstFrameForShot(sb) || tailReferenceForShot(sb)) continue
+    if (mode === 'reference' && !supportsVideoReferences.value) { toast.error('当前视频服务尚未接通参考图模式，无法执行导演规划'); return }
+    if (mode === 'reference' && getShotReferenceImages(sb).length >= refImageLimit.value) { toast.error('参考图数量已达当前模型上限，请减少绑定素材后再批量生成'); return }
+    if (mode === 'first_frame' && !supportsVideoFirstFrame.value) { toast.error('当前视频服务尚未接通首帧模式，无法执行导演规划'); return }
+    const prev = previousShot(sb)
+    if (!prev || (!targetIds.has(prev.id) && !previousShotVideo(sb))) { toast.error('导演规划需要上一镜视频，请先生成上一镜或一起选择生成'); return }
+    if (!targetIds.has(prev.id) && isPendingVideo(prev.id)) { toast.error('上一镜正在生成，请等待完成后再执行衔接'); return }
   }
   batchVideoConfirm.value = { open: false, targets: [] }
   if (!targets.length) return
-  if (chain) {
+  if (usePlan) {
     continuousVideoRunning.value = true
-    toast.info('开始按顺序连续生成，请保持页面打开')
+    toast.info('开始按导演规划依次生成，请保持页面打开')
     try { for (let i = 0; i < targets.length; i++) {
-      let frame = ''
-      const current = targets[i]
-      const index = sbs.value.findIndex(s => s.id === current.id)
-      const prev = i > 0 ? targets[i - 1] : sbs.value[index - 1]
-      const previousScene = prev?.scene_id ?? prev?.sceneId
-      const currentScene = current.scene_id ?? current.sceneId
-      if (prev && previousScene && currentScene && previousScene === currentScene) {
-        if (!getVideoUrl(prev)) { toast.error('上一镜头尚无完成的视频，连续生成已停止'); return }
-        try { frame = (await api.post(`/storyboards/${prev.id}/tail-frame`)).path }
-        catch (e) { toastError(e); toast.error('连续生成已停止，后续镜头未提交'); return }
-      }
-      const ok = await genVid(current, { silent: true, wait: true, firstFrame: frame, chain: true })
-      if (!ok) { toast.error('连续生成已停止，后续镜头未提交'); return }
+      const current = sbs.value.find(s => s.id === targets[i].id) || targets[i]
+      selectedSb.value = sbs.value.find(s => s.id === current.id) || current
+      const ok = await genVid(current, { silent: true, wait: true, chain: true, applyContinuity: true })
+      if (!ok) { toast.error('按导演规划生成已停止，后续镜头未提交'); return }
     }
-    toast.success('连续生成完成')
+    toast.success('按导演规划生成完成')
     if (videoSelectMode.value) toggleVideoSelectMode()
     } finally { continuousVideoRunning.value = false }
     return
   }
   const ids = targets.map(s => s.id)
-  targets.forEach(sb => genVid(sb, { silent: true }))
+  targets.forEach(sb => genVid(sb, { silent: true, applyContinuity: false }))
   toast.success(t('episode.vid.batchStarted', { n: ids.length }))
   watchAsyncResult(() => ids.every(id => {
     const target = sbs.value.find(s => s.id === id)
@@ -2795,8 +2902,13 @@ const currentSubStageLabel = computed(() => currentStageLabel.value)
 
 const totalDuration = computed(() => sbs.value.reduce((s, sb) => s + (sb.duration || 10), 0))
 const selectedSb = ref(null)
+const selectedVideoShotKey = `huobao:workbench:video-shot:${dramaId}:${episodeNumber}`
+watch(() => selectedSb.value?.id, id => {
+  if (id == null) return
+  try { localStorage.setItem(selectedVideoShotKey, String(id)) } catch {}
+}, { flush: 'sync' })
 const selectedVideoTaskNumber = computed(() => {
-  const index = videoTaskRows.value.findIndex(task => String(task.id) === String(selectedSb.value?.id))
+  const index = allVideoTaskRows.value.findIndex(task => String(task.id) === String(selectedSb.value?.id))
   return index >= 0 ? index + 1 : 0
 })
 
@@ -2881,6 +2993,7 @@ watch(rawContent, v => { localRaw.value = v }, { immediate: true })
 watch(scriptNote, v => { localScriptNote.value = v }, { immediate: true })
 watch(scriptContent, v => { localScript.value = v }, { immediate: true })
 
+let videoProgressRestored = false
 async function refresh() {
   try {
     drama.value = await dramaAPI.get(dramaId)
@@ -2893,8 +3006,10 @@ async function refresh() {
       sbs.value = await episodeAPI.storyboards(ep.id)
       selectedVideoSbIds.value = selectedVideoSbIds.value.filter(id => sbs.value.some(sb => sb.id === id))
       if (sbs.value.length) {
-        const currentSelectedId = selectedSb.value?.id
-        selectedSb.value = sbs.value.find(sb => sb.id === currentSelectedId) || sbs.value[0]
+        let storedId = ''
+        try { storedId = localStorage.getItem(selectedVideoShotKey) || '' } catch {}
+        const currentSelectedId = selectedSb.value?.id ?? storedId
+        selectedSb.value = sbs.value.find(sb => String(sb.id) === String(currentSelectedId)) || sbs.value[0]
       } else {
         selectedSb.value = null
       }
@@ -2913,6 +3028,13 @@ async function refresh() {
   }
   try { mergeData.value = await mergeAPI.status(epId.value) } catch {}
   await Promise.all([loadGenTasks(), loadExportMerges()])
+  if (!videoProgressRestored && sbs.value.length) {
+    // 首次载入时以实际任务进度为准，后续的后台刷新不打断手动查看。
+    selectedSb.value = sbs.value.find(sb => isPendingVideo(sb.id))
+      || sbs.value.find(sb => !hasVid(sb))
+      || sbs.value[sbs.value.length - 1]
+    videoProgressRestored = true
+  }
 }
 
 let noteSave = Promise.resolve()
@@ -3064,7 +3186,13 @@ function pollVideoPromptBatch(attempts = 240) {
   }
   setTimeout(() => tick(attempts), 2500)
 }
-async function doBreakdown() {
+async function doBreakdown(resumeDraftId = undefined) {
+  if (storyboardProgressActive.value) { toast.warning('当前集已有分镜拆解任务正在运行'); return }
+  const chosenMax = resumeDraftId ? storyboardProgress.value?.maxDuration || 15 : storyboardMaxDuration.value
+  if (chosenMax === 30 && knownVideoMaxDuration.value === 15) { toast.error('当前视频服务支持的时长上限为 15 秒，请切换模型或选择 15 秒以内'); return }
+  if (!resumeDraftId && storyboardMaxDuration.value === 30 && !knownVideoMaxDuration.value) toast.info('请确认所选视频服务支持 30 秒；具体支持范围以服务商为准')
+  storyboardProgress.value = null
+  storyboardRequestStartedAt = Date.now()
   const charList = chars.value.length
     ? chars.value.map(c => `${c.name}(ID:${c.id})`).join('、')
     : '（当前集还没有角色）'
@@ -3085,8 +3213,9 @@ async function doBreakdown() {
 - 每个镜头必须根据剧本内容，从上述当前集已有角色中选出出场的角色绑定 character_ids（ID 必须来自上述列表；有角色出场就必须绑定，不要遗漏）
 - 每个镜头尽量匹配上述已有场景填写 scene_id（ID 必须来自上述列表），不要凭空创造新场景
 - 每个镜头出现关键道具（被使用、交接、特写或在画面中明显可见）时，从上述当前集已有道具中绑定 prop_ids（ID 必须来自上述列表）；没有道具出现可传空数组
-- 只有纯环境空镜头才可以不绑定角色`, dramaId, epId.value, data => openVersions('storyboard', data.draft_id), chatModelOverride(), chatConfigId(), true)
+- 只有纯环境空镜头才可以不绑定角色`, dramaId, epId.value, data => openVersions('storyboard', data.draft_id), chatModelOverride(), chatConfigId(), true, resumeDraftId, storyboardMaxDuration.value)
   await refresh()
+  await updateStoryboardProgress()
 }
 
 /** 拆分完成后刷新并自动补齐缺失的视频提示词（兜住 Agent 漏写/截断） */
@@ -3109,7 +3238,7 @@ async function genVideoPrompt(sb) {
     await api.post(`/agent/prompt_generator/chat`, {
       message: `请为分镜 #${idx}(ID:${sb.id})生成视频提示词(video_prompt)。视频模型:${label},请根据该模型的特性和时长限制生成。
 
-该分镜信息:时长 ${sb.duration || 10}s;场景:${getSceneName(sb) || '未绑定'};角色:${charNames};道具:${propNames}。
+该分镜信息:时长 ${sb.duration || 10}s;场景:${getSceneName(sb) || '未绑定'};角色:${charNames};道具:${propNames}。按此实际时长编排，覆盖技能中固定 15 秒的旧限制；各时间段总长等于该时长，最后一段不足 3 秒时按剩余时长处理。
 
 请先调用 read_storyboard_context 获取该分镜的画面描述(含【镜头N】子镜头与台词/旁白)、氛围及时长,据此生成 video_prompt(按 3 秒分段换行、用 @角色名/@场景名/@道具名 引用参考素材；段落内允许多镜头切镜,但不跨场景,切镜点对齐 description 的【镜头N】结构),然后调用 update_storyboard 保存到分镜 ID:${sb.id}。只更新 video_prompt 字段,不要改动其他字段,不要重新拆分整集。`,
       drama_id: dramaId,
@@ -3684,11 +3813,63 @@ onUnmounted(() => {
 })
 
 const firstFramesByShot = ref({})
-function firstFrameForShot(sb) { return isFitOvoModel.value ? (firstFramesByShot.value[sb?.id] || '') : '' }
+const firstFrameSourcesByShot = ref({})
+const tailReferencesByShot = ref({})
+const tailReferenceSourcesByShot = ref({})
+const autoContinuityByShot = ref({})
+const tailFrameLoadingId = ref(null)
+function firstFrameForShot(sb) { return supportsVideoFirstFrame.value ? (firstFramesByShot.value[sb?.id] || '') : '' }
+function tailReferenceForShot(sb) { return supportsVideoReferences.value ? (tailReferencesByShot.value[sb?.id] || '') : '' }
+function storyboardContinuityPlan(sb) { return continuityPlan(sb?.description).text }
+function autoContinuityForShot(sb) { return autoContinuityByShot.value[sb?.id] !== false }
+function setAutoContinuity(sb, enabled) { autoContinuityByShot.value = { ...autoContinuityByShot.value, [sb.id]: enabled } }
+function plannedModeForShot(sb) { return autoContinuityForShot(sb) ? continuityPlan(sb?.description).mode : 'independent' }
+function previousShot(sb) {
+  const index = sbs.value.findIndex(item => item.id === sb?.id)
+  return index > 0 ? sbs.value[index - 1] : null
+}
+// 尾帧接口只读取已保存的镜头视频，不包括合成视频。
+function previousShotVideo(sb) {
+  const previous = previousShot(sb)
+  return previous?.video_url || previous?.videoUrl || ''
+}
+function previousShotSceneDiffers(sb) {
+  const previous = previousShot(sb)
+  const previousScene = previous?.scene_id ?? previous?.sceneId
+  const currentScene = sb?.scene_id ?? sb?.sceneId
+  return previousScene && currentScene && previousScene !== currentScene
+}
+async function importPreviousTailFrame(sb) {
+  if (!supportsVideoReferences.value || tailFrameLoadingId.value !== null) return
+  const previous = previousShot(sb)
+  if (!previous || !previousShotVideo(sb)) return
+  const shotId = sb.id
+  const previousIndex = sbs.value.findIndex(item => item.id === previous.id)
+  tailFrameLoadingId.value = shotId
+  try {
+    const result = await api.post(`/storyboards/${previous.id}/tail-frame`)
+    if (!result?.path) throw new Error('没有取得尾帧，请重试')
+    tailReferencesByShot.value = { ...tailReferencesByShot.value, [shotId]: result.path }
+    tailReferenceSourcesByShot.value = { ...tailReferenceSourcesByShot.value, [shotId]: `来自第 ${previousIndex + 1} 镜的尾帧` }
+    toast.success('已引入上一镜尾帧作为画面参考')
+  } catch (error) { toastError(error) }
+  finally { tailFrameLoadingId.value = null }
+}
+function clearTailReference(sb) {
+  const refs = { ...tailReferencesByShot.value }
+  const sources = { ...tailReferenceSourcesByShot.value }
+  delete refs[sb.id]
+  delete sources[sb.id]
+  tailReferencesByShot.value = refs
+  tailReferenceSourcesByShot.value = sources
+}
 function clearVideoFirstFrame(sb) {
   const next = { ...firstFramesByShot.value }
   delete next[sb.id]
   firstFramesByShot.value = next
+  const sources = { ...firstFrameSourcesByShot.value }
+  delete sources[sb.id]
+  firstFrameSourcesByShot.value = sources
 }
 function selectVideoFirstFrame(sb) {
   const shotId = sb?.id
@@ -3697,24 +3878,56 @@ function selectVideoFirstFrame(sb) {
     try {
       const result = await uploadAPI.image(file)
       firstFramesByShot.value = { ...firstFramesByShot.value, [shotId]: result.path }
+      firstFrameSourcesByShot.value = { ...firstFrameSourcesByShot.value, [shotId]: '已选择上传的首帧' }
       toast.success('首帧已选择')
     } catch (error) { toastError(error) }
   })
 }
 
 async function genVid(sb, opts = {}) {
+  if (!opts.chain && tailFrameLoadingId.value === sb.id) { toast.warning('正在提取上一镜尾帧，请稍候'); return }
   if (continuousVideoRunning.value && !opts.chain) { toast.warning('连续生成正在进行中，请等待完成'); return }
-  if (!opts.forceNew && canRecoverVideo(sb.id)) return recoverVideo(sb)
+  if (knownVideoMaxDuration.value && (Number(sb.duration || 10) > knownVideoMaxDuration.value || Number(sb.duration || 10) < knownVideoMinDuration.value)) { toast.error(`此分镜为 ${sb.duration} 秒，当前视频服务支持 ${knownVideoMinDuration.value}–${knownVideoMaxDuration.value} 秒，请调整时长或切换模型`); return }
+  if (!opts.forceNew && canRecoverVideo(sb.id)) {
+    if (opts.wait) { const task = latestVideoTask(sb.id); return task ? await recoverTask(task.id, sb.id, true) : false }
+    return recoverVideo(sb)
+  }
   const latest = latestVideoTask(sb.id)
   const forceNew = opts.forceNew || latest?.status === 'failed'
   if (forceNew && !(await confirmVideoRetry())) return
-  const firstFrame = opts.chain ? opts.firstFrame : firstFrameForShot(sb)
-  const prompt = firstFrame ? [...lockedCharacterHints(sb), (sb.video_prompt || sb.videoPrompt || '')].filter(Boolean).join('\n') : resolveVideoPromptRefs(sb)
+  let firstFrame = firstFrameForShot(sb)
+  let tailReference = tailReferenceForShot(sb)
+  if (firstFrame && tailReference) { toast.error('首帧不能与上一镜尾帧参考同时使用，请移除其中一项'); return }
+  const mode = opts.applyContinuity === false ? 'independent' : plannedModeForShot(sb)
+  if (mode === 'invalid') { toast.error('导演衔接规划无法识别，请检查分镜描述或关闭自动衔接'); return }
+  if (!firstFrame && !tailReference && continuityNeedsPrevious(mode)) {
+    if (mode === 'reference' && !supportsVideoReferences.value) { toast.error('当前视频服务不支持参考图，无法按导演规划衔接'); return }
+    if (mode === 'first_frame' && !supportsVideoFirstFrame.value) { toast.error('当前视频服务不支持首帧，无法按导演规划衔接'); return }
+    const previous = previousShot(sb)
+    if (!previous || !previousShotVideo(sb)) { toast.error('导演规划需要上一镜视频，请先生成上一镜'); return }
+    if (isPendingVideo(previous.id)) { toast.error('上一镜正在生成，请等待完成后再执行衔接'); return }
+    if (tailFrameLoadingId.value !== null) { toast.warning('正在提取尾帧，请稍候'); return }
+    tailFrameLoadingId.value = sb.id
+    try {
+      const frame = (await api.post(`/storyboards/${previous.id}/tail-frame`))?.path
+      if (!frame) throw new Error('没有取得上一镜尾帧')
+      if (mode === 'first_frame') firstFrame = frame
+      else tailReference = frame
+    } catch (error) { toastError(error); toast.error('无法按导演规划提取上一镜尾帧，本镜未提交'); return }
+    finally { tailFrameLoadingId.value = null }
+  }
+  let prompt = firstFrame ? [...lockedCharacterHints(sb), (sb.video_prompt || sb.videoPrompt || '')].filter(Boolean).join('\n') : resolveVideoPromptRefs(sb)
   if (firstFrame && (isFitOvoModel.value || isWan3Video.value) && /#/.test(prompt)) {
     toast.error('当前模型首帧不能与参考音色混用，请先移除提示词中的 #音色引用')
     return
   }
   const referenceImages = firstFrame ? [] : getShotReferenceImages(sb)
+  if (tailReference) {
+    if (!referenceImages.includes(tailReference) && referenceImages.length >= refImageLimit.value) { toast.error('参考图数量已达当前模型上限，请减少绑定素材后再引入上一镜尾帧'); return }
+    if (!referenceImages.includes(tailReference)) referenceImages.push(tailReference)
+    const index = referenceImages.indexOf(tailReference) + 1
+    prompt = `@图片${index}是上一镜的尾帧，仅参考其中人物位置、场景和动作的衔接；新镜头从开始就自然运动，不要将参考图作为静止画面停留。\n${prompt}`
+  }
   if (!firstFrame) {
     const missing = getStoryboardCharacters(sb).filter(char => (char.locked_image_url || char.lockedImageUrl) && !referenceImages.includes(characterVideoImage(char)))
     if (missing.length) {
@@ -3739,6 +3952,7 @@ async function genVid(sb, opts = {}) {
     toast.error(t('episode.vid.needRefOrPrompt'))
     return
   }
+  selectedSb.value = sb
   try {
     delete failedVideoMessages.value[sb.id]
     if (!isPendingVideo(sb.id)) pendingVideoIds.value.push(sb.id)
@@ -3836,7 +4050,8 @@ async function loadConfigs() {
   } catch (e) { console.error('Failed to load AI configs', e) }
 }
 
-onMounted(async () => { await refresh(); loadConfigs(); syncExtractStatus() })
+onMounted(async () => { await refresh(); loadConfigs(); syncExtractStatus(); updateStoryboardProgress(); storyboardProgressTimer = setInterval(updateStoryboardProgress, 5000) })
+onUnmounted(() => { if (storyboardProgressTimer) clearInterval(storyboardProgressTimer) })
 
 // ===== 应用内引导（工作台）：沿左侧进度栏走 6 步流水线 =====
 const EPISODE_TOUR = [
@@ -4399,6 +4614,9 @@ onMounted(() => setTimeout(() => autoTour('episode', EPISODE_TOUR, t), 900))
 .prod-toolbar { background: var(--surface-raised); }
 .toolbar-left { display: flex; align-items: center; gap: 8px; flex: 1; }
 .toolbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.storyboard-duration-choice { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); }
+.storyboard-duration-choice select { padding: 4px 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-input); color: var(--text-1); }
+.storyboard-duration-hint { font-size: 11px; color: var(--text-3); }
 .step-indicator { display: flex; align-items: center; gap: 8px; }
 .step-num {
   width: 26px; height: 26px; border-radius: 10px;
@@ -4417,6 +4635,16 @@ onMounted(() => setTimeout(() => autoTour('episode', EPISODE_TOUR, t), 900))
   font-family: var(--font-body); background: var(--bg-input); color: var(--text-0);
 }
 .fill-textarea:focus { box-shadow: none; }
+.storyboard-progress { margin: 14px 18px 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-raised); color: var(--text-1); }
+.storyboard-progress-head { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 12px; }
+.storyboard-progress-head strong { font-size: 13px; }
+.storyboard-progress-track { height: 6px; margin-top: 11px; overflow: hidden; border-radius: 999px; background: var(--border); }
+.storyboard-progress-track span { display: block; width: 32%; height: 100%; border-radius: inherit; background: var(--accent); animation: storyboard-progress-move 1.7s ease-in-out infinite; }
+.storyboard-progress p { margin: 9px 0 0; font-size: 12px; line-height: 1.6; color: var(--text-3); }
+.storyboard-progress button { margin-top: 9px; }
+.storyboard-progress-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+@keyframes storyboard-progress-move { from { transform: translateX(-100%); } to { transform: translateX(320%); } }
+@media (prefers-reduced-motion: reduce) { .storyboard-progress-track span { animation: none; } }
 .script-note { flex: 0 0 auto; padding: 14px 28px 18px; border-top: 1px solid var(--border); background: var(--surface-raised); }
 .script-note label { display: block; font-size: 13px; font-weight: 700; color: var(--text-1); }
 .script-note label span { margin-left: 6px; font-size: 11px; font-weight: 400; color: var(--text-3); }
@@ -5694,7 +5922,9 @@ button.video-task-metric.on { box-shadow: 0 0 0 2px var(--accent); }
 .video-param-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; white-space: nowrap; }
 .video-param-name { color: var(--text-1); font-weight: 600; flex-shrink: 0; }
 .video-param-value { color: var(--text-1); text-align: right; font-size: 11px; }
-.video-param-control { display: inline-flex; align-items: center; gap: 6px; }
+.video-param-control { display: inline-flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+.video-first-frame-preview { display: flex; align-items: center; gap: 10px; margin-top: 8px; color: var(--text-2); font-size: 12px; }
+.video-first-frame-preview img { display: block; width: 64px; height: 48px; object-fit: cover; border-radius: 6px; }
 .video-param-unit { font-size: 11px; color: var(--text-2); }
 .video-duration-input { width: 56px; height: 24px; padding: 2px 6px; font-size: 12px; font-weight: 700; font-family: var(--font-mono); text-align: center; }
 

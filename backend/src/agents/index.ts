@@ -360,6 +360,8 @@ function buildInstructions(type: string) {
   return async ({ requestContext }: { requestContext?: RequestContext }) => {
     const defaults = DEFAULT_PROMPTS[type]
     const lang = getContentLanguageFromRC(requestContext)
+    const maxDuration = Number(requestContext?.get('storyboardMaxDuration' as never) || 15)
+    const durationInstructions = type === 'storyboard_breaker' ? `本次分镜时长上限为 ${maxDuration} 秒，以此为准，覆盖其余提示词或技能中固定的 15 秒、8-15 秒、2-4 个子镜头及按 12 秒计算段数等冲突规定。每个分镜为 4 至 ${maxDuration} 秒的整数；按剧情节奏选择，无需凑满上限。根据时长安排子镜头、动作和对白，单个分镜不跨场景；台词须在实际时长内说完，提示词时间段总长须等于 duration。` : ''
     const appearanceInstructions = ['storyboard_breaker', 'prompt_generator'].includes(type)
       ? '对于 read_storyboard_context 中 appearance_locked 为 true 的角色，appearance 和 styling 是已确认的定妆，分镜与视频提示词必须沿用其人物外貌、发型、体态及服装，不得擅自更换；镜头动作和表情可随剧情改变。' : ''
     const scriptAppearanceInstructions = type === 'extractor'
@@ -371,7 +373,7 @@ function buildInstructions(type: string) {
       const module = profile.modules[type]
       if (!module) throw new Error(`创作角色「${profile.name}」缺少 ${type} 配置`)
       const guideBlock = formatGuide(profile.guide || {})
-      return [module.prompt, guideBlock, ...module.skills.map(s => `## Skill: ${s.name}\n${s.content}`), getVoiceReferenceInstructions(type, lang), appearanceInstructions, scriptAppearanceInstructions, buildLanguageDirective(lang)].filter(Boolean).join('\n\n')
+      return [module.prompt, guideBlock, ...module.skills.map(s => `## Skill: ${s.name}\n${s.content}`), getVoiceReferenceInstructions(type, lang), appearanceInstructions, scriptAppearanceInstructions, buildLanguageDirective(lang), durationInstructions].filter(Boolean).join('\n\n')
     }
     const promptFile = await loadAgentPromptFile(type, lang)
     const baseInstructions = promptFile?.instructions || defaults.instructions
@@ -379,7 +381,7 @@ function buildInstructions(type: string) {
     const languageDirective = buildLanguageDirective(lang)
     const voiceInstructions = getVoiceReferenceInstructions(type, lang)
     const defaultGuide = requestContext?.get('defaultGuide' as never) as Record<string, string> | undefined
-    return [baseInstructions, formatGuide(defaultGuide || {}), skillInstructions, voiceInstructions, appearanceInstructions, scriptAppearanceInstructions, languageDirective]
+    return [baseInstructions, formatGuide(defaultGuide || {}), skillInstructions, voiceInstructions, appearanceInstructions, scriptAppearanceInstructions, languageDirective, durationInstructions]
       .filter(Boolean)
       .join('\n\n')
   }

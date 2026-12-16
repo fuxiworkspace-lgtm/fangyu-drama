@@ -10,8 +10,8 @@ app.get('/:episodeId', c => {
   if (!sqlite.prepare('SELECT id FROM episodes WHERE id = ? AND deleted_at IS NULL').get(episodeId)) return notFound(c, '剧集不存在')
   return success(c, listVersions(episodeId, kind))
 })
-app.post('/:episodeId/:versionId/apply', c => {
-  try { applyVersion(Number(c.req.param('versionId')), Number(c.req.param('episodeId'))); return success(c) }
+app.post('/:episodeId/:versionId/apply', async c => {
+  try { const body = await c.req.json().catch(() => ({})); applyVersion(Number(c.req.param('versionId')), Number(c.req.param('episodeId')), { allowIncomplete: body.allow_incomplete === true, allowChangedBaseline: body.allow_changed_baseline === true }); return success(c) }
   catch (e) { return badRequest(c, (e as Error).message) }
 })
 export default app
