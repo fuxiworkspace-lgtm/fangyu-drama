@@ -28,6 +28,24 @@ async function defaults() {
   }
   return modules
 }
+// Opt-in snapshot: custom directors keep their edited modules; default agents do not load this namespace.
+const heritageSkills: Record<string, string[]> = {
+  script_rewriter: ['craft-story', 'material-dramaturgy'],
+  extractor: ['silhouette-continuity'],
+  storyboard_breaker: ['shot-handoff', 'music-cues'],
+  prompt_generator: ['generation-handoff'],
+}
+
+async function addHeritageSkills(modules: Record<string, CreativeModule>) {
+  for (const [agent, names] of Object.entries(heritageSkills)) {
+    for (const name of names) {
+      const id = `heritage-director/${name}`
+      const content = String(await skillsManagerWorkspace.filesystem!.readFile(`skills/${id}/SKILL.md`, { encoding: 'utf-8' }))
+      const heading = content.match(/^# (.+)$/m)?.[1] || name
+      modules[agent].skills.push({ id, name: heading, content })
+    }
+  }
+}
 app.get('/', c => success(c, sqlite.prepare('SELECT id, name FROM creative_profiles ORDER BY id').all()))
 app.get('/default/guide', c => success(c, getDefaultGuide()))
 app.put('/default/guide', async c => {
@@ -44,11 +62,21 @@ app.post('/', async c => {
   const body = await c.req.json()
   const name = String(body.name || '').trim()
   if (!name || name.length > 80) return badRequest(c, '请输入不超过 80 字的角色名称')
+  if (body.template && (body.template !== 'heritage-director' || body.source_id)) return badRequest(c, '创作模板或来源组合无效')
   const source = body.source_id ? row(Number(body.source_id)) : null
   if (body.source_id && !source) return badRequest(c, '来源角色不存在')
   const modules = source ? JSON.parse(source.modules) : await defaults()
   const ts = new Date().toISOString()
   const guide = source ? JSON.parse(source.guide || '{}') : getDefaultGuide()
+  if (body.template === 'heritage-director') {
+    await addHeritageSkills(modules)
+    Object.assign(guide, {
+      genre: '非遗器物、剪纸灯影与跨材质叙事漫剧',
+      narrative: '工艺和参考拉片→定题命名→剧本节拍→定妆→分镜→限时分段与音乐→关键试片→剪辑核验',
+      camera: '固定轮廓与视线；换承载面时让动作和受光关系改变。',
+      requirements: '明确真实工艺与幻想的分界。沿用项目片长和实际模型上限。依据本集踩点表安排配乐、拟音和静默。',
+    })
+  }
   const result = sqlite.prepare('INSERT INTO creative_profiles (name, modules, guide, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(name, JSON.stringify(modules), JSON.stringify(guide), ts, ts)
   return success(c, { id: Number(result.lastInsertRowid), name, modules, guide })
 })

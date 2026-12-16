@@ -8,6 +8,7 @@ import { fileURLToPath } from 'url'
 
 import dramas from './routes/dramas.js'
 import episodes from './routes/episodes.js'
+import musicCues from './routes/music-cues.js'
 import storyboards from './routes/storyboards.js'
 import scenes from './routes/scenes.js'
 import characters from './routes/characters.js'
@@ -53,6 +54,7 @@ app.get('/api/v1/health', (c) => c.json({
 // API routes
 const api = new Hono()
 api.route('/dramas', dramas)
+api.route('/episodes', musicCues)
 api.route('/episodes', episodes)
 api.route('/storyboards', storyboards)
 api.route('/scenes', scenes)

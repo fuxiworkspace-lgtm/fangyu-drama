@@ -21,6 +21,7 @@
 
       <div class="studio-topbar-side">
         <CreativeProfileSelect :drama-id="dramaId" />
+        <HeritageProduction v-if="epId" :key="epId" :episode-id="epId" :shots="sbs" @navigate="goSubStep" @exported="goSubStep('export:merge'); refresh()" />
         <div class="studio-model-picks">
           <ModelSelect
             v-if="textModelOptions.length"

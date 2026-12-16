@@ -402,7 +402,9 @@ export function initSqliteSchema(sqlite: Database.Database) {
   for (const statement of sqliteSchemaStatements) {
     sqlite.exec(statement)
   }
+  sqlite.exec('CREATE TABLE IF NOT EXISTS episode_music_plans (episode_id INTEGER PRIMARY KEY, plan TEXT NOT NULL, revision INTEGER NOT NULL)')
   const episodeColumns = new Set((sqlite.prepare('PRAGMA table_info(episodes)').all() as { name: string }[]).map(c => c.name))
+  if (!episodeColumns.has('director_steps_done')) sqlite.exec('ALTER TABLE episodes ADD COLUMN director_steps_done INTEGER NOT NULL DEFAULT 0')
   if (!episodeColumns.has('script_note')) sqlite.exec('ALTER TABLE episodes ADD COLUMN script_note TEXT')
   const styleColumns = new Set((sqlite.prepare('PRAGMA table_info(style_presets)').all() as { name: string }[]).map(c => c.name))
   if (!styleColumns.has('negative_prompt')) sqlite.exec('ALTER TABLE style_presets ADD COLUMN negative_prompt TEXT')
