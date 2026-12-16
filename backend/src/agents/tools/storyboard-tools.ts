@@ -2,6 +2,7 @@
  * 分镜拆解 Agent 工具
  * 模块级单例 — episodeId + dramaId 通过 RequestContext 按请求注入
  */
+import { readMusicPlan } from '../../services/music-cues.js'
 import { createTool } from '@mastra/core/tools'
 import type { ToolExecutionContext } from '@mastra/core/tools'
 import { z } from 'zod'
@@ -221,6 +222,8 @@ const readStoryboardContext = createTool({
           shot_type: sb.shotType || '',
           duration: sb.duration || 0,
           description: sb.description || '',
+          bgm_prompt: sb.bgmPrompt || '',
+          sound_effect: sb.soundEffect || '',
           atmosphere: sb.atmosphere || '',
           video_prompt: sb.videoPrompt || '',
         }
@@ -228,7 +231,9 @@ const readStoryboardContext = createTool({
 
     const draftId = context?.requestContext?.get('draftId' as never) as number | undefined
     const resume = context?.requestContext?.get('storyboardResumeCount' as never) as number | undefined
+    const musicCues = readMusicPlan(episodeId).sheet
     const payload = {
+      ...(musicCues ? { music_cues: musicCues } : {}),
       episode: {
         id: ep.id,
         title: ep.title,

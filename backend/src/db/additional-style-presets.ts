@@ -447,5 +447,12 @@ export const additionalStylePresets = [
     "prompt": "eerie hand-drawn horror illustration, intricate organic ink textures, dark restrained grayscale, unsettling atmosphere, careful high-contrast lighting",
     "description": "2D诡异惊悚画面风格",
     "sortOrder": 163
-  }
+  },
+  {
+    name: '非遗剪纸灯影',
+    value: 'heritage-paper-shadow',
+    prompt: 'layered handmade paper cutouts in transmitted amber lantern light, flat ink silhouettes with distinct cut edges, visible paper fibers and bamboo rib shadows, tactile matte surfaces, indigo night and warm ivory, generous negative space',
+    description: '纸纤维、透光灯罩与平面剪影，适合走马灯和跨材质叙事。',
+    sortOrder: 164,
+  },
 ]

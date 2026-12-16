@@ -2,6 +2,7 @@
   <div class="profiles-layout">
     <aside class="profiles-list">
       <div class="profiles-heading"><strong>创作角色</strong><button class="btn btn-sm" @click="createProfile">＋ 新建</button></div>
+      <button class="btn btn-sm" @click="createProfile('heritage')">用非遗漫剧导演模板新建</button>
       <button :class="['profile-item', { active: !selectedId }]" @click="selectProfile(null)">默认角色</button>
       <button v-for="profile in profiles" :key="profile.id" :class="['profile-item', { active: selectedId === profile.id }]" @click="selectProfile(profile.id)">{{ profile.name }}</button>
       <p class="hint">这里用于编辑角色，点击角色不会启用。请在项目页面顶部的「创作角色」中选择，选择后对该项目的后续生成生效。</p>
@@ -66,7 +67,7 @@ const nameBusy = ref(false)
 const switchConfirmOpen = ref(false)
 const pendingProfileId = ref(null)
 const skillToRemove = ref(null)
-const nameDialogTitle = computed(() => ({ create: '新建创作角色', duplicate: '复制创作角色', rename: '重命名角色', skill: '新增技能' })[nameDialog.value] || '')
+const nameDialogTitle = computed(() => ({ heritage: '从非遗模板新建角色', create: '新建创作角色', duplicate: '复制创作角色', rename: '重命名角色', skill: '新增技能' })[nameDialog.value] || '')
 const modules = computed(() => [{ id: 'script_rewriter', label: t('settings.agents.scriptRewriter') }, { id: 'extractor', label: t('settings.agents.extractor') }, { id: 'storyboard_breaker', label: t('settings.agents.storyboardBreaker') }, { id: 'prompt_generator', label: t('settings.agents.promptGenerator') }])
 const guideFields = [{key:'genre',label:'擅长题材',placeholder:'例如：都市情感、家庭故事'}, {key:'audience',label:'目标观众',placeholder:'例如：喜欢人物关系和反转的观众'}, {key:'emotion',label:'情绪基调',placeholder:'例如：克制、温暖、细腻'}, {key:'narrative',label:'叙事方式',placeholder:'例如：对白自然，冲突逐步递进'}, {key:'visual',label:'视觉方向',placeholder:'例如：自然光、生活化场景'}, {key:'camera',label:'镜头风格',placeholder:'例如：中近景为主，运镜平稳'}, {key:'requirements',label:'固定要求',placeholder:'例如：保留人物关系和时代背景'}, {key:'avoid',label:'避免事项',placeholder:'例如：不要无故改变结局'}]
 const module = computed(() => profile.value.modules[moduleId.value])
@@ -84,10 +85,11 @@ async function loadProfile(id) {
 async function confirmSwitch() { switchConfirmOpen.value = false; await loadProfile(pendingProfileId.value) }
 function openNameDialog(kind, value = '') { nameDraft.value = value; nameDialog.value = kind; nextTick(() => nameInput.value?.focus()) }
 function closeNameDialog() { if (!nameBusy.value) nameDialog.value = '' }
-function createProfile() {
+function createProfile(kind) {
   if (!selectedId.value && JSON.stringify(defaultGuide.value) !== savedDefaultGuide.value) { toast.warning('请先保存默认角色说明书'); return }
   if (profile.value && currentConfig() !== savedModules.value) { toast.error('请先保存当前角色，再新建'); return }
-  openNameDialog('create')
+  if (kind === 'heritage') openNameDialog('heritage', '非遗叙事漫剧导演')
+  else openNameDialog('create')
 }
 function duplicateProfile() {
   if (currentConfig() !== savedModules.value) { toast.error('请先保存当前角色，再复制'); return }
@@ -102,7 +104,7 @@ async function submitName() {
   try {
     if (nameDialog.value === 'skill') module.value.skills.push({ id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, name, content: '' })
     else if (nameDialog.value === 'rename') { const saved = await api.put(`/creative-profiles/${selectedId.value}`, { name }); profile.value.name = saved.name; await reload(); toast.success('名称已保存') }
-    else { const duplicate = nameDialog.value === 'duplicate'; const created = await api.post('/creative-profiles', { name, ...(duplicate ? { source_id: selectedId.value } : {}) }); await reload(); await loadProfile(created.id); toast.success(duplicate ? '角色已复制' : '角色已创建，可调整四个模块') }
+    else { const duplicate = nameDialog.value === 'duplicate'; const created = await api.post('/creative-profiles', { name, ...(nameDialog.value === 'heritage' ? { template: 'heritage-director' } : {}), ...(duplicate ? { source_id: selectedId.value } : {}) }); await reload(); await loadProfile(created.id); toast.success(duplicate ? '角色已复制' : '角色已创建，可调整四个模块') }
     nameDialog.value = ''
   } catch (e) { toast.error(e.message) } finally { nameBusy.value = false }
 }

@@ -14,9 +14,14 @@ app.post('/episodes/:id/merge', async (c) => {
   const [ep] = await db.select().from(schema.episodes).where(eq(schema.episodes.id, episodeId))
   if (!ep) return badRequest(c, '剧集不存在')
 
+  let musicRevision: number | undefined
   let storyboardIds: number[] | undefined
   try {
     const body = await c.req.json()
+    if (body?.music_revision !== undefined) {
+      if (!Number.isInteger(body.music_revision) || body.music_revision < 1 || !Array.isArray(body.storyboard_ids) || !body.storyboard_ids.every((id: unknown) => typeof id === 'number' && Number.isInteger(id) && id > 0)) return badRequest(c, '踩点导出参数无效')
+      musicRevision = body.music_revision
+    }
     if (Array.isArray(body?.storyboard_ids)) {
       storyboardIds = body.storyboard_ids.map(Number).filter(Boolean)
     }
@@ -24,7 +29,7 @@ app.post('/episodes/:id/merge', async (c) => {
 
   try {
     logTaskStart('MergeAPI', 'episode-merge', { episodeId, dramaId: ep.dramaId, storyboardIds })
-    const mergeId = await mergeEpisodeVideos(episodeId, ep.dramaId, storyboardIds)
+    const mergeId = await mergeEpisodeVideos(episodeId, ep.dramaId, storyboardIds, musicRevision)
     logTaskSuccess('MergeAPI', 'episode-merge', { episodeId, mergeId })
     return success(c, { merge_id: mergeId, status: 'processing' })
   } catch (err: any) {
